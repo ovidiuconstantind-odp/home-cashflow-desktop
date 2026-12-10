@@ -1,0 +1,1196 @@
+// Interfața. Tot textul ajunge în pagină ca text, niciodată ca HTML.
+"use strict";
+const C = Core;
+const PLAN_KEY = "baniclari.plan.v1"; // aceleași chei și format ca originalul
+const FX_KEY = "baniclari.bnr.v1";
+const PREVIOUS_KEY = PLAN_KEY + ".previous";
+const DAMAGED_KEY = PLAN_KEY + ".invalid";
+const FEED_INTERVAL = 10 * 60 * 1000;
+
+// ---------- stare ----------
+let plan = null;
+let revision = null; // textul salvat din care a fost citit planul
+let damaged = null;
+let book; // ultimele cursuri BNR
+let feed = "loading"; // loading | ready | offline
+let refreshing = false;
+let lastCheck = 0;
+let errorMessage = "";
+const VERSION = window.APP_VERSION;
+let updated = ""; // versiunea instalată între timp
+// stare de ecran, uitată la schimbarea paginii
+let ui = {};
+
+// ---------- DOM ----------
+function h(tag, props, ...children) {
+  const el = document.createElement(tag);
+  for (const [key, value] of Object.entries(props || {})) {
+    if (value == null || value === false) continue;
+    if (key.startsWith("on")) el.addEventListener(key.slice(2), value);
+    else el.setAttribute(key, value === true ? "" : value);
+  }
+  el.append(...children.flat(3).filter((c) => c != null && c !== false && c !== ""));
+  return el;
+}
+function svg(tag, attrs, ...children) {
+  const el = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [key, value] of Object.entries(attrs || {})) el.setAttribute(key, value);
+  el.append(...children);
+  return el;
+}
+const icon = (name, size) =>
+  svg(
+    "svg",
+    { width: size, height: size, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" },
+    ...ICONS[name].map(([tag, attrs]) => svg(tag, attrs)),
+  );
+const button = (variant, props, ...children) =>
+  h("button", { type: "button", ...props, class: `button button-${variant}${props.class ? " " + props.class : ""}` }, ...children);
+const linkButton = (variant, href, ...children) =>
+  h("a", { href, class: "button button-" + variant }, ...children);
+const card = (extra, ...children) => h("div", { class: "card " + extra }, ...children);
+const metricIcon = (tone, name, size) => h("span", { class: "metric-icon " + tone }, icon(name, size));
+
+// ---------- stocare ----------
+const mergedPlan = () => plan && C.roll({ ...plan, fx: C.mergeFx(plan.fx, book) });
+
+function load() {
+  const raw = localStorage.getItem(PLAN_KEY);
+  damaged = null;
+  revision = raw;
+  if (raw === null) {
+    plan = C.makeEmpty();
+    return;
+  }
+  try {
+    plan = C.validatePlan(JSON.parse(raw));
+    // Planul demo din versiunea 4.0 se pune deoparte; aplicația pornește goală.
+    if (plan.demo) {
+      localStorage.setItem(PREVIOUS_KEY, raw);
+      localStorage.removeItem(PLAN_KEY);
+      revision = null;
+      plan = C.makeEmpty();
+    }
+  } catch {
+    plan = null;
+    damaged = raw;
+  }
+}
+
+function loadBook() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(FX_KEY));
+    if (C.validBook(saved)) book = saved;
+  } catch {
+    // curs salvat stricat: se ia din nou de pe internet
+  }
+}
+
+// Singurul loc care scrie planul. Aruncă dacă ceva nu e în regulă.
+// shortcut: un singur plan în localStorage (~5 MB); IndexedDB dacă apar istoric sau atașamente.
+function save(value, { keepPrevious = false, force = false } = {}) {
+  const updated = C.roll({ ...value, fx: C.mergeFx(value.fx, book) });
+  let checked;
+  try {
+    checked = C.validatePlan(updated);
+  } catch {
+    throw new Error("Modificările depășesc limitele planului sau conțin date invalide.");
+  }
+  const current = localStorage.getItem(PLAN_KEY);
+  if (!force && current !== revision) {
+    load();
+    render();
+    throw new Error("Planul a fost actualizat într-o altă fereastră. Verifică planul și încearcă din nou.");
+  }
+  const text = JSON.stringify(checked);
+  try {
+    if (keepPrevious && current !== null) localStorage.setItem(PREVIOUS_KEY, current);
+    localStorage.setItem(PLAN_KEY, text);
+  } catch {
+    throw new Error("Modificările nu au fost salvate. Spațiul de stocare este plin sau blocat.");
+  }
+  plan = checked;
+  revision = text;
+  damaged = null;
+  errorMessage = "";
+}
+
+// ---------- actualizare ----------
+// Installerul înlocuiește fișierele; fereastra deschisă mai rulează codul vechi.
+function checkVersion() {
+  const script = h("script", { src: "version.js?" + Date.now() });
+  script.onload = () => {
+    script.remove();
+    if (window.APP_VERSION !== VERSION && window.APP_VERSION !== updated) {
+      updated = window.APP_VERSION;
+      updateRates();
+    }
+  };
+  script.onerror = () => script.remove(); // instalare în curs: se încearcă mai târziu
+  document.head.append(script);
+}
+
+// ---------- cursuri ----------
+async function refreshRates() {
+  if (refreshing) return;
+  refreshing = true;
+  lastCheck = Date.now();
+  updateRates();
+  try {
+    const response = await fetch("https://www.cursbnr.ro/api/v1/rates?all=1", { signal: AbortSignal.timeout(12000) });
+    if (!response.ok) throw new Error();
+    book = C.mergeFx(book, C.normalizeBnr(await response.json()));
+    feed = "ready";
+    try {
+      localStorage.setItem(FX_KEY, JSON.stringify(book));
+    } catch {
+      // cursul rămâne disponibil în memorie
+    }
+  } catch {
+    feed = "offline";
+  }
+  refreshing = false;
+  updateRates();
+}
+// Redesenează fără să piardă ce e scris în formulare.
+function updateRates() {
+  if (plan) render({ keep: true });
+}
+
+// ---------- formulare ----------
+const currencyNames = new Intl.DisplayNames("ro", { type: "currency" });
+const currencyOptions = () =>
+  C.availableCurrencies(mergedPlan()).map((c) => [c, `${c} — ${currencyNames.of(c)}`]);
+const amountField = { name: "amount", label: "Sumă", type: "decimal" };
+const typeField = { name: "type", label: "Tip", options: [["expense", "Cheltuială"], ["income", "Venit"]] };
+const currencyField = (label = "Monedă") => ({ name: "currency", label, options: currencyOptions() });
+const dateField = (name, label, optional) => ({ name, label, type: "date", optional });
+const FREQUENCY_LABELS = { weekly: "Săptămânal", monthly: "Lunar", quarterly: "Trimestrial", yearly: "Anual" };
+
+function fieldError(field, value) {
+  if (field.optional && value === "") return "";
+  if (!value) return "Completează acest câmp.";
+  if (value.length > 100) return "Maximum 100 de caractere.";
+  if (field.options && !field.options.some(([v]) => v === value)) return "Alege o valoare din listă.";
+  if (field.type === "date" && !(C.isDate(value) && value >= "1900-01-01" && value <= "2100-12-31"))
+    return "Alege o dată între 1900 și 2100.";
+  if (field.type === "decimal" && !(C.validDecimal(value, field.places ?? 2) && (field.allowZero || Number(value.replace(",", ".")) > 0)))
+    return "Introdu o sumă validă.";
+  return "";
+}
+
+// Card cu formular. submit primește valorile și poate întoarce un mesaj de eroare.
+function editor({ id, title, fields, initial, label = "Salvează", cancel, submit, onValues }) {
+  const read = (form) =>
+    Object.fromEntries(fields.map((f) => [f.name, form.elements[f.name].value.trim()]));
+  const formError = h("p", { class: "form-error", role: "alert", hidden: true });
+  const form = h(
+    "form",
+    {
+      novalidate: true,
+      "data-form": id,
+      oninput: (event) => {
+        if (!onValues) return;
+        const values = read(event.currentTarget);
+        onValues(fields.some((f) => fieldError(f, values[f.name])) ? {} : values);
+      },
+      onsubmit: (event) => {
+        event.preventDefault();
+        const target = event.currentTarget;
+        const values = read(target);
+        formError.hidden = true;
+        let first;
+        for (const f of fields) {
+          const control = target.elements[f.name];
+          const message = fieldError(f, values[f.name]);
+          const note = control.parentElement.querySelector(".field-error");
+          note.textContent = message;
+          note.hidden = !message;
+          control.setAttribute("aria-invalid", String(!!message));
+          if (message && !first) first = control;
+        }
+        if (first) return first.focus();
+        let message;
+        try {
+          message = submit(values);
+        } catch (error) {
+          message = error.message;
+        }
+        // submit poate fi redesenat ecranul; mesajul merge în formularul vizibil.
+        if (message) {
+          const visible = document.querySelector(`[data-form="${id}"] > .form-error`) || formError;
+          visible.textContent = message;
+          visible.hidden = false;
+        }
+      },
+    },
+    h(
+      "div",
+      { class: "fields" },
+      fields.map((f) => {
+        const labelId = `${id}-${f.name}`;
+        const value = initial[f.name] ?? "";
+        const common = { name: f.name, "data-key": labelId, "aria-labelledby": labelId, "aria-describedby": labelId + "-error", "aria-required": f.optional ? "false" : "true" };
+        const control = f.options
+          ? h("select", common, h("option", { value: "", disabled: true }, "Alege"), f.options.map(([v, text]) => h("option", { value: v, selected: v === value }, text)))
+          : h("input", { ...common, type: f.type === "date" ? "date" : "text", inputmode: f.type === "decimal" ? "decimal" : null, placeholder: f.type === "decimal" ? "0,00" : null, value, autocomplete: "off" });
+        if (f.options && !f.options.some(([v]) => v === value)) control.value = "";
+        return h("label", null, h("span", { id: labelId }, f.label + (f.optional ? " (opțional)" : "")), control, h("small", { class: "field-error", id: labelId + "-error", hidden: true }));
+      }),
+    ),
+    formError,
+    h(
+      "div",
+      { class: "editor-actions" },
+      button("primary", { type: "submit" }, label),
+      cancel && button("outline", { onclick: cancel }, "Renunță"),
+    ),
+  );
+  return card("editor", title && h("h2", null, title), form);
+}
+
+const heading = (title, description, action) =>
+  h("div", { class: "page-heading" }, h("div", null, h("h1", null, title), h("p", null, description)), action);
+
+// ---------- Acasă ----------
+function dashboardPage(p) {
+  const projection = C.assess(p);
+  const currency = p.account.currency;
+  const cash = (v) => C.money(v, currency, 0);
+  const empty = !p.account.currentBalance && !p.transactions.length && !p.recurring.length && !p.specials.length;
+  const events = p.specials
+    .filter((i) => !i.paid && i.date >= p.startDate && i.date < p.targetDate)
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(0, 3);
+  const status = empty ? "Introdu datele tale" : {
+    healthy: "Obiectiv pe drumul cel bun",
+    warning: projection.exhaustedOn ? "Sold epuizat în plan" : "Marjă redusă",
+    deficit: "Deficit față de obiectiv",
+  }[projection.status];
+  const metric = (tone, name, label, value, note) =>
+    card("metric", metricIcon(tone, name, 19), h("span", { class: "muted" }, label), h("strong", null, value), h("small", null, note));
+  const points = [
+    { name: "Start", value: ahead(p, projection.months)[0]?.opening ?? p.account.currentBalance },
+    ...ahead(p, projection.months).map((m) => ({ name: C.monthLabel(m.date, "short"), value: m.end })),
+  ];
+  return [
+    h(
+      "div",
+      { class: "page-heading" },
+      h("div", null, h("div", { class: "eyebrow" }, h("span"), " SINTEZĂ FINANCIARĂ"), h("h1", null, "Privire de ansamblu"), h("p", null, "Vezi cât poți cheltui și cum evoluează planul tău.")),
+      linkButton("primary", "#/transactions?new", icon("plus", 18), " Adaugă tranzacție"),
+    ),
+    empty && h("p", { class: "note" }, "Aplicația este goală. ", h("a", { href: "#/onboarding" }, "Completează datele în 5 pași"), " sau adaugă-le pe rând din meniu."),
+    h(
+      "section",
+      { class: "hero-grid", "aria-label": "Buget și obiectiv" },
+      card(
+        "hero",
+        h("div", { class: "hero-decoration" }),
+        h("div", { class: "hero-deco-inner" }),
+        h("div", { class: "hero-head" }, h("span", { class: "hero-icon" }, icon("wallet", 21)), h("span", { class: "hero-tag" }, icon("calendar-days", 14), p.ongoing ? " Următoarele 12 luni" : " Până la " + C.fullDate(p.targetDate))),
+        h("div", { class: "hero-label" }, projection.margin < 0 ? "Deficit" : "Safe to spend"),
+        h("div", { class: "hero-number tabular-nums" }, cash(Math.abs(projection.margin))),
+        h("p", null, p.ongoing
+          ? (projection.margin < 0 ? "Cât lipsește ca să rămâi peste obiectiv în următoarele 12 luni." : "Poți cheltui acum fără să cobori sub obiectiv în următoarele 12 luni.")
+          : (projection.margin < 0 ? "Suma necesară pentru a atinge obiectivul." : "Marjă estimată la data obiectivului.")),
+        h("a", { href: "#/simulator", class: "hero-link" }, icon("sparkles", 16), " Simulează o cheltuială ", icon("arrow-up-right", 16)),
+      ),
+      h(
+        "div",
+        { class: "metric-grid" },
+        metric("purple", "wallet", "Sold disponibil", cash(p.account.currentBalance), "La " + C.fullDate(p.startDate)),
+        metric("green", "target", "Obiectiv protejat", cash(projection.protectedAmount), p.ongoing ? "Rezervă permanentă" : C.fullDate(p.targetDate)),
+        card(
+          "metric metric-wide",
+          metricIcon("blue", "chart-no-axes-combined", 20),
+          h("div", null, h("span", { class: "muted" }, p.ongoing ? "Proiecție peste 12 luni" : "Proiecție la termen"), h("strong", null, cash(projection.balance))),
+          h("span", { class: "status " + projection.status }, icon(projection.status === "deficit" ? "arrow-down-right" : "circle-check", 15), " " + status),
+        ),
+      ),
+    ),
+    !empty && projection.exhaustedOn &&
+      h(
+        "p",
+        { class: "note liquidity-note", role: "status" },
+        `Soldul ajunge la zero sau sub zero pe ${C.fullDate(projection.exhaustedOn)}.` +
+          (projection.liquidityShortfall > 0 ? ` Cel mai mare deficit de lichiditate este de ${cash(projection.liquidityShortfall)}.` : ""),
+      ),
+    h(
+      "section",
+      { class: "details-grid" },
+      card(
+        "chart-card",
+        h(
+          "div",
+          { class: "section-head" },
+          h("div", null, h("h2", null, "Evoluția soldului"), h("p", null, `${C.fullDate(p.ongoing ? C.today() : p.startDate)} – ${C.fullDate(p.targetDate)}`)),
+          linkButton("outline", "#/plan", "Vezi planul ", icon("arrow-right", 15)),
+        ),
+        chart(points, currency, projection.protectedAmount),
+        h("div", { class: "chart-footer" }, h("span", null, h("i"), " Sold proiectat"), projection.protectedAmount > 0 && h("span", null, h("i", { class: "goal-legend" }), " Obiectiv protejat")),
+      ),
+      card(
+        "events",
+        h(
+          "div",
+          { class: "section-head" },
+          h("div", null, h("h2", null, "În plan"), h("p", null, "Cheltuieli speciale")),
+          h("a", { class: "text-link", href: "#/special-expenses", "aria-label": "Toate cheltuielile speciale" }, icon("chevron-right", 21)),
+        ),
+        events.length === 0 && h("p", { class: "muted" }, "Nu ai cheltuieli speciale în perioada planului."),
+        h(
+          "div",
+          { class: "event-list" },
+          events.map((e) =>
+            h(
+              "a",
+              { href: "#/special-expenses", class: "event" },
+              metricIcon(e.category === "Vacanțe" ? "purple" : "amber", e.category === "Vacanțe" ? "plane" : "shopping-bag", 18),
+              h("span", null, h("b", null, e.name), h("small", null, C.fullDate(e.date))),
+              h("strong", null, C.money(e.amount, e.currency, 0)),
+            ),
+          ),
+        ),
+        h(
+          "div",
+          { class: "runway" },
+          metricIcon("green", "calendar-days", 18),
+          h("span", null, h("b", null, "Runway financiar"), h("small", null, projection.exhaustedOn ? "Sold epuizat la " + C.fullDate(projection.exhaustedOn) : "Sold pozitiv pe perioada planului")),
+          h("strong", null, `${projection.exhaustedOn ? "" : "≥"}${projection.runwayDays} zile`),
+        ),
+      ),
+    ),
+  ];
+}
+
+// Graficul se desenează la lățimea reală, deci după ce ajunge în pagină.
+function chart(data, currency, target) {
+  if (data.length < 2) return h("p", { class: "muted" }, "Adaugă o perioadă pentru a vedea proiecția.");
+  const box = h("div", { class: "chart" });
+  const draw = () => {
+    const width = box.clientWidth || 600;
+    const height = box.clientHeight || 256;
+    const low = Math.min(target, ...data.map((d) => d.value));
+    const high = Math.max(target, ...data.map((d) => d.value));
+    const step = Math.max(100, 10 ** Math.floor(Math.log10(Math.max(100, (high - low) / 4))));
+    const min = Math.floor((low - step / 3) / step) * step;
+    const max = Math.ceil((high + step / 3) / step) * step;
+    const left = 51;
+    const right = width - 16;
+    const top = 12;
+    const bottom = height - 30;
+    const x = (i) => left + (i * (right - left)) / (data.length - 1);
+    const y = (v) => bottom - ((v - min) / (max - min)) * (bottom - top);
+    const tick = (v) => (Math.abs(v) >= 100000 ? Math.round(v / 1000) / 100 + "k" : String(Math.round(v) / 100));
+    const line = data.map((d, i) => `${i ? "L" : "M"}${x(i)} ${y(d.value)}`).join("");
+    const tip = h("div", { class: "tip", hidden: true });
+    const root = svg("svg", { width, height, role: "img", "aria-label": "Graficul evoluției soldului. " + data.map((d) => `${d.name}: ${C.money(d.value, currency)}`).join("; ") });
+    root.append(
+      svg("defs", {}, svg("linearGradient", { id: "projection-fill", x1: 0, x2: 0, y1: 0, y2: 1 }, svg("stop", { offset: "0%", "stop-color": "#6552ec", "stop-opacity": 0.22 }), svg("stop", { offset: "100%", "stop-color": "#6552ec", "stop-opacity": 0.015 }))),
+    );
+    for (let i = 0; i < 5; i++) {
+      const value = min + ((max - min) * i) / 4;
+      root.append(svg("line", { x1: left, x2: right, y1: y(value), y2: y(value), stroke: "var(--line)", "stroke-dasharray": "4 5" }));
+      const label = svg("text", { x: left - 8, y: y(value) + 4, "text-anchor": "end" });
+      label.textContent = tick(value);
+      root.append(label);
+    }
+    // La multe luni se afișează doar o parte din etichete, ca să nu se suprapună.
+    const every = Math.ceil(data.length / Math.max(2, Math.floor((right - left) / 46)));
+    data.forEach((d, i) => {
+      if (i % every) return;
+      const label = svg("text", { x: x(i), y: height - 8, "text-anchor": "middle" });
+      label.textContent = d.name;
+      root.append(label);
+    });
+    if (target > 0) root.append(svg("line", { x1: left, x2: right, y1: y(target), y2: y(target), stroke: "#2ba584", "stroke-width": 1.5, "stroke-dasharray": "5 5" }));
+    root.append(
+      svg("path", { d: `${line}L${right} ${bottom}L${left} ${bottom}Z`, fill: "url(#projection-fill)" }),
+      svg("path", { d: line, fill: "none", stroke: "#6754ee", "stroke-width": 3, "stroke-linejoin": "round" }),
+    );
+    data.forEach((d, i) => {
+      const dot = svg("circle", { cx: x(i), cy: y(d.value), r: 4, fill: "#6754ee", stroke: "var(--surface)", "stroke-width": 2 });
+      dot.addEventListener("pointerenter", () => {
+        tip.textContent = `${d.name} · Sold: ${C.money(d.value, currency)}`;
+        tip.hidden = false;
+        tip.style.left = Math.min(Math.max(x(i), 90), width - 90) + "px";
+        tip.style.top = y(d.value) + "px";
+        dot.setAttribute("r", 6);
+      });
+      dot.addEventListener("pointerleave", () => {
+        tip.hidden = true;
+        dot.setAttribute("r", 4);
+      });
+      root.append(dot);
+    });
+    box.replaceChildren(root, tip);
+  };
+  requestAnimationFrame(draw);
+  ui.redraw = draw;
+  return box;
+}
+
+// ---------- liste ----------
+const SECTIONS = {
+  transactions: { key: "transactions", title: "Tranzacții", description: "Înregistrează veniturile și cheltuielile planificate sau efectuate.", singular: "tranzacție" },
+  recurring: { key: "recurring", title: "Recurente", description: "Gestionează sumele care se repetă în planul tău.", singular: "recurență" },
+  "special-expenses": { key: "specials", title: "Cheltuieli speciale", description: "Pregătește bugetul pentru cheltuielile din afara rutinei.", singular: "cheltuială" },
+  goals: { key: "goals", title: "Obiective", description: "Stabilește ce sumă vrei să protejezi și până când.", singular: "obiectiv" },
+};
+
+function itemFields(section, p) {
+  const category = { name: "category", label: "Categorie", options: p.categories.map((c) => [c, c]) };
+  const name = { name: "name", label: "Denumire" };
+  const date = dateField("date", "Data");
+  if (section === "transactions")
+    return [typeField, amountField, currencyField(), category, { name: "description", label: "Descriere" }, date, { name: "status", label: "Stare", options: [["planned", "Planificată"], ["actual", "Efectuată"]] }];
+  if (section === "recurring")
+    return [name, typeField, amountField, currencyField(), { name: "frequency", label: "Frecvență", options: Object.entries(FREQUENCY_LABELS) }, dateField("startDate", "Data de început"), dateField("endDate", "Data de sfârșit", true)];
+  if (section === "special-expenses")
+    return [name, amountField, currencyField(), date, category, { name: "paid", label: "Stare", options: [["false", "De plătit"], ["true", "Plătită"]] }];
+  return [name, { ...amountField, label: "Sumă protejată" }, currencyField(), ...(p.ongoing ? [] : [dateField("targetDate", "Data țintă")])];
+}
+
+function itemEditor(section, p, selected) {
+  const initial = {
+    type: "expense",
+    currency: p.account.currency,
+    category: "Altele",
+    date: p.startDate,
+    status: "planned",
+    frequency: "monthly",
+    startDate: p.startDate,
+    endDate: "",
+    paid: "false",
+    targetDate: p.targetDate,
+  };
+  if (selected) {
+    for (const [key, value] of Object.entries(selected))
+      if (value !== undefined) initial[key] = String(value);
+    initial.amount = String((selected.amount ?? selected.protectedAmount) / 100);
+  }
+  const { singular } = SECTIONS[section];
+  return editor({
+    id: "item",
+    title: (selected ? "Editează " : "Adaugă ") + singular,
+    fields: itemFields(section, p),
+    initial,
+    cancel: () => {
+      ui.editing = null;
+      render();
+    },
+    submit: (v) => {
+      const id = selected?.id ?? crypto.randomUUID();
+      const amount = C.parseDecimal(v.amount);
+      const next = { ...p };
+      const replace = (list, item) => [...list.filter((i) => i.id !== id), item];
+      if (section === "transactions") {
+        const details = { id, accountId: p.account.id, type: v.type, amount, currency: v.currency, description: v.description, category: v.category, date: v.date, status: v.status };
+        // Suma și moneda neschimbate păstrează cursul din ziua salvării.
+        const previous = p.transactions.find((i) => i.id === id);
+        const entry = previous && previous.amount === amount && previous.currency === v.currency ? { ...previous, ...details } : C.snapshot(p, details);
+        next.transactions = replace(p.transactions, entry);
+      }
+      if (section === "recurring") {
+        if (v.endDate && v.endDate < v.startDate) return "Data de sfârșit trebuie să fie după data de început.";
+        next.recurring = replace(p.recurring, { id, type: v.type, amount, currency: v.currency, name: v.name, frequency: v.frequency, startDate: v.startDate, endDate: v.endDate || undefined });
+      }
+      if (section === "special-expenses")
+        next.specials = replace(p.specials, { id, name: v.name, amount, currency: v.currency, date: v.date, category: v.category, paid: v.paid === "true" });
+      if (section === "goals") {
+        const targetDate = p.ongoing ? p.targetDate : v.targetDate;
+        if (targetDate <= p.startDate) return "Alege o dată după începutul planului.";
+        next.goals = replace(p.goals, { id, name: v.name, protectedAmount: amount, currency: v.currency, targetDate });
+      }
+      save(next);
+      ui.editing = null;
+      render();
+      focusLabel("Editează " + (v.name || v.description));
+    },
+  });
+}
+
+const focusLabel = (label) =>
+  [...document.querySelectorAll("main [aria-label], main button")]
+    .find((el) => (el.getAttribute("aria-label") || el.textContent.trim()) === label)
+    ?.focus();
+
+function itemsPage(p, section) {
+  const { key, title, description, singular } = SECTIONS[section];
+  const list = p[key];
+  const selected = list.find((i) => i.id === ui.editing);
+  const row = (item) => {
+    const label = item.description ?? item.name;
+    const caption =
+      "status" in item
+        ? `${item.category} · ${C.fullDate(item.date)} · ${item.status === "actual" ? "Efectuată" : "Planificată"}`
+        : "paid" in item
+          ? `${C.fullDate(item.date)} · ${item.paid ? "Plătită" : "De plătit"}`
+          : "frequency" in item
+            ? `${FREQUENCY_LABELS[item.frequency]} · din ${C.fullDate(item.startDate)}`
+            : p.ongoing
+              ? "Rezervă permanentă"
+              : `${C.fullDate(item.targetDate)} · sold estimat ${C.money(C.project(p, item.targetDate).balance, p.account.currency)}`;
+    const remove = () => {
+      try {
+        save({ ...p, [key]: list.filter((i) => i.id !== item.id) });
+        ui.deleting = null;
+        if (ui.editing === item.id) ui.editing = null;
+        render();
+        document.getElementById("main").focus();
+      } catch (error) {
+        showError(error.message);
+      }
+    };
+    return h(
+      "div",
+      { class: "item" },
+      metricIcon("purple", section === "goals" ? "target" : section === "recurring" ? "repeat-2" : "receipt-text", 18),
+      h(
+        "div",
+        { class: "item-content" },
+        h("strong", null, label),
+        h("small", null, caption),
+        "exchangeRate" in item &&
+          item.currency !== item.baseCurrency &&
+          h(
+            "small",
+            null,
+            `${C.money(item.baseAmount, item.baseCurrency)} · 1 ${item.currency} = ${String(item.exchangeRate / C.SCALE).replace(".", ",")} ${item.baseCurrency}` +
+              (item.exchangeRateDate ? " · BNR " + C.fullDate(item.exchangeRateDate) : ""),
+          ),
+      ),
+      h("strong", { class: "item-amount" }, C.money(item.amount ?? item.protectedAmount, item.currency)),
+      h(
+        "div",
+        { class: "item-actions" },
+        ui.deleting === item.id
+          ? [
+              button("outline", { onclick: remove, "aria-label": "Confirmă ștergerea: " + label }, "Șterge"),
+              button("ghost", { onclick: () => { ui.deleting = null; render(); focusLabel("Șterge " + label); } }, "Renunță"),
+            ]
+          : [
+              button("ghost", { class: "icon-button", "aria-label": "Editează " + label, onclick: () => { ui.editing = item.id; ui.deleting = null; render(); document.querySelector("main form [name]")?.focus(); } }, icon("pencil", 16)),
+              button("ghost", { class: "icon-button", "aria-label": "Șterge " + label, onclick: () => { ui.deleting = item.id; render(); focusLabel("Confirmă ștergerea: " + label); } }, icon("trash-2", 16)),
+            ],
+      ),
+    );
+  };
+  return [
+    heading(title, description, button("primary", { onclick: () => { ui.editing = "new"; render(); document.querySelector("main form [name]")?.focus(); } }, icon("plus", 17), " Adaugă " + singular)),
+    section === "transactions" &&
+      h("p", { class: "note" }, "Soldul disponibil include deja tranzacțiile efectuate. Poți actualiza soldul în ", h("a", { href: "#/settings" }, "Setări"), ". Sumele în alte monede se convertesc automat la salvare. ", h("a", { href: "#/settings?fx" }, "Vezi cursurile"), "."),
+    section === "special-expenses" && h("p", { class: "note" }, "Cheltuielile marcate ca plătite sunt considerate incluse în soldul disponibil."),
+    section === "goals" && h("p", { class: "note" }, "Proiecția principală rezervă suma tuturor obiectivelor. Fiecare obiectiv afișează și soldul estimat la termenul propriu."),
+    (ui.editing === "new" || selected) && itemEditor(section, p, selected),
+    card(
+      "items",
+      list.length === 0
+        ? h("div", { class: "empty" }, icon("receipt-text", 25), h("h2", null, "Lista este goală"), h("p", null, "Adaugă prima înregistrare ca să începi."))
+        : list.map(row),
+    ),
+  ];
+}
+
+// Fără dată de final, lunile trecute nu se mai arată.
+const ahead = (p, months) =>
+  p.ongoing ? months.filter((m) => m.date.slice(0, 7) >= C.today().slice(0, 7)) : months;
+
+// ---------- Plan lunar ----------
+function planPage(p) {
+  const { months } = C.assess(p);
+  const cash = (v) => C.money(v, p.account.currency);
+  const line = (label, value, extra) => h("div", { class: extra }, h("dt", null, label), h("dd", null, cash(value)));
+  return [
+    heading("Plan lunar", p.ongoing ? "Următoarele 12 luni." : `De la ${C.fullDate(p.startDate)} până la ${C.fullDate(p.targetDate)}.`),
+    h("div", { class: "quick-links" }, [["recurring", "Recurente"], ["special-expenses", "Cheltuieli speciale"], ["goals", "Obiective"]].map(([page, label]) => linkButton("outline", "#/" + page, label, icon("chevron-right", 16)))),
+    h(
+      "section",
+      { class: "month-grid" },
+      ahead(p, months).map((m) =>
+        card(
+          "month-card",
+          h("div", { class: "month-heading" }, metricIcon("purple", "calendar-days", 19), h("h2", null, `${C.monthLabel(m.date)} ${m.date.slice(0, 4)}`)),
+          h(
+            "dl",
+            null,
+            line("Sold inițial", m.opening),
+            line("Venituri", m.income),
+            line("Recurente", m.recurring),
+            line("Speciale", m.special),
+            m.expense !== 0 && line("Alte cheltuieli planificate", m.expense),
+            line("Sold final", m.end, "month-total"),
+          ),
+          m.highlights.map((name) => h("div", { class: "highlight" }, name)),
+        ),
+      ),
+    ),
+  ];
+}
+
+// ---------- Simulator ----------
+function simulatorPage(p) {
+  const projection = C.assess(p);
+  const cash = (n) => C.money(n, p.account.currency, 0);
+  const first = p.ongoing && C.today() > p.startDate ? C.today() : p.startDate;
+  const dates = ahead(p, projection.months).map((m) => [m.date < first ? first : m.date, `${C.monthLabel(m.date)} ${m.date.slice(0, 4)}`]);
+  const scenario = (v, id = "preview") => {
+    const amount = C.parseDecimal(v.amount);
+    return {
+      id,
+      name: v.type === "income" ? "Venit din simulator" : "Cheltuială din simulator",
+      temporaryExpense: v.type === "expense" ? amount : 0,
+      temporaryIncome: v.type === "income" ? amount : 0,
+      currency: v.currency,
+      date: v.date,
+    };
+  };
+  const result = h("div", { class: "card result", "aria-live": "polite" });
+  const show = (values) => {
+    let after = null;
+    let error = "";
+    if (values.amount) {
+      try {
+        after = C.assess(C.withScenario(p, scenario(values)));
+      } catch {
+        error = "Scenariul depășește limitele planului sau folosește o dată indisponibilă.";
+      }
+    }
+    const row = (label, value, extra) => h("div", { class: extra }, h("dt", null, label), h("dd", null, value));
+    result.replaceChildren(
+      ...[
+        metricIcon("purple", "flask-conical", 21),
+        h("h2", null, "Impactul asupra planului"),
+        error && h("p", { class: "form-error", role: "alert" }, error),
+        after?.exhaustedOn && h("p", { class: "note liquidity-note" }, `Soldul ajunge la zero sau sub zero pe ${C.fullDate(after.exhaustedOn)}.`),
+        h(
+          "dl",
+          null,
+          row("Sold proiectat înainte", cash(projection.balance)),
+          row("Sold proiectat după", after ? cash(after.balance) : "—"),
+          row("Obiectiv", cash(projection.protectedAmount)),
+          row((after?.margin ?? 0) < 0 ? "Deficit" : "Marjă", after ? cash(Math.abs(after.margin)) : "—", "month-total"),
+        ),
+        ui.applied && h("p", { role: "status", class: "status healthy" }, "Scenariul a fost adăugat în plan."),
+      ].filter(Boolean),
+    );
+  };
+  show({});
+  return [
+    heading("Ce se întâmplă dacă…?", "Simulează un venit sau o cheltuială și vezi imediat impactul asupra obiectivului."),
+    h(
+      "div",
+      { class: "split" },
+      editor({
+        id: "scenario",
+        title: "Scenariu",
+        fields: [typeField, amountField, currencyField(), { name: "date", label: "Luna", options: dates }],
+        initial: { type: "expense", currency: p.account.currency, date: dates[Math.min(2, dates.length - 1)]?.[0] ?? "", amount: "" },
+        label: "Aplică în plan",
+        onValues: (v) => {
+          ui.applied = false;
+          show(v);
+        },
+        submit: (v) => {
+          save(C.withScenario(p, scenario(v, crypto.randomUUID())));
+          ui.applied = true;
+          render();
+        },
+      }),
+      result,
+    ),
+  ];
+}
+
+// ---------- cursuri și convertor ----------
+function fxPanel(p) {
+  const status = p.fx
+    ? (feed === "offline" ? "Ultimele cursuri salvate · " : "Ultima publicare BNR · ") + C.fullDate(p.fx.date)
+    : feed === "offline"
+      ? "CursBnr.ro indisponibil · cursuri de rezervă"
+      : "Se verifică ultimele cursuri BNR…";
+  ui.fx ??= { amount: "100", from: "EUR", to: p.account.currency === "EUR" ? "RON" : p.account.currency };
+  const result = h("div", { class: "fx-result", "aria-live": "polite" });
+  const number = new Intl.NumberFormat("ro-RO", { maximumFractionDigits: 8 });
+  const show = () => {
+    const { amount, from, to } = ui.fx;
+    let content = h("small", null, "Verifică suma sau alege două monede cu un curs disponibil.");
+    if (C.validDecimal(amount.trim())) {
+      try {
+        const pair = C.exchangePair(p, from, to);
+        content = [
+          h("strong", null, C.money(C.convert(p, C.parseDecimal(amount), from, to), to)),
+          h("small", null, `1 ${from} = ${number.format(Number(pair.numerator) / Number(pair.denominator))} ${to}` + (pair.date ? " · BNR " + C.fullDate(pair.date) : from === to ? "" : " · curs de rezervă")),
+        ];
+      } catch {
+        // combinație fără curs: rămâne mesajul de mai sus
+      }
+    }
+    result.replaceChildren(...[content].flat());
+  };
+  const options = currencyOptions();
+  const amount = h("input", { "data-key": "fx-amount", value: ui.fx.amount, inputmode: "decimal", autocomplete: "off", oninput: (e) => { ui.fx.amount = e.target.value; show(); } });
+  const pick = (key, label) => {
+    const select = h("select", { "data-key": "fx-" + key, "aria-label": label, onchange: (e) => { ui.fx[key] = e.target.value; show(); } }, options.map(([v, text]) => h("option", { value: v }, text)));
+    select.value = ui.fx[key];
+    return select;
+  };
+  const from = pick("from", "Monedă sursă");
+  const to = pick("to", "Monedă destinație");
+  show();
+  return h(
+    "div",
+    { class: "card editor fx-panel", id: "curs-valutar" },
+    h(
+      "div",
+      { class: "section-head" },
+      h("div", null, h("h2", null, "Curs valutar și convertor"), h("p", null, h("a", { href: "https://www.cursbnr.ro/api", target: "_blank", rel: "noreferrer" }, "CursBnr.ro"), " · ", h("span", { role: "status" }, status))),
+      button("outline", { "data-key": "fx-refresh", onclick: () => refreshRates(), "aria-busy": String(refreshing) }, icon("refresh-cw", 16), refreshing ? " Se verifică…" : " Actualizează"),
+    ),
+    h(
+      "div",
+      { class: "fx-inputs fields" },
+      h("label", null, h("span", null, "Sumă de convertit"), amount),
+      h("label", null, h("span", null, "Din"), from),
+      button("outline", { class: "icon-button fx-swap", "aria-label": "Inversează monedele", onclick: () => { [ui.fx.from, ui.fx.to] = [ui.fx.to, ui.fx.from]; from.value = ui.fx.from; to.value = ui.fx.to; show(); } }, icon("arrow-left-right", 16)),
+      h("label", null, h("span", null, "În"), to),
+    ),
+    result,
+  );
+}
+
+// ---------- copie de siguranță ----------
+function download(name, text) {
+  const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
+  h("a", { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function replacePlan(next) {
+  if (damaged !== null) localStorage.setItem(DAMAGED_KEY, damaged);
+  save({ ...next, demo: false }, { keepPrevious: true, force: true });
+  ui = {};
+  render();
+}
+function backupCard() {
+  const pending = h("div", null);
+  const message = h("p", { class: "form-error", role: "alert", hidden: true });
+  const fail = (error) => {
+    message.textContent = error.message;
+    message.hidden = false;
+  };
+  const file = h("input", {
+    type: "file",
+    accept: ".json,application/json",
+    onchange: async () => {
+      const chosen = file.files[0];
+      if (!chosen) return;
+      file.value = "";
+      pending.replaceChildren();
+      message.hidden = true;
+      let next;
+      try {
+        if (chosen.size > 5000000) throw new Error("Fișierul este prea mare.");
+        next = C.readBackup(await chosen.text());
+      } catch (error) {
+        return fail(error);
+      }
+      pending.replaceChildren(
+        h("p", { class: "note" }, `Fișierul conține: ${C.money(next.account.currentBalance, next.account.currency)} disponibil, ținta ${C.fullDate(next.targetDate)}, tranzacții: ${next.transactions.length}, recurențe: ${next.recurring.length}, cheltuieli speciale: ${next.specials.length}, obiective: ${next.goals.length}. Restaurarea înlocuiește planul deschis.`),
+        h(
+          "div",
+          { class: "editor-actions" },
+          button("primary", { onclick: () => { try { replacePlan(next); } catch (error) { fail(error); } } }, "Înlocuiește planul"),
+          button("outline", { onclick: () => pending.replaceChildren() }, "Renunță"),
+        ),
+      );
+    },
+  });
+  const previous = localStorage.getItem(PREVIOUS_KEY);
+  return card(
+    "editor",
+    h("h2", null, "Copie de siguranță"),
+    h("p", { class: "muted" }, "Datele există doar pe acest calculator."),
+    h(
+      "div",
+      { class: "editor-actions" },
+      plan && button("primary", { onclick: () => download(`home-cashflow-${C.today()}.json`, JSON.stringify(mergedPlan(), null, 2)) }, "Descarcă o copie"),
+      previous && button("outline", { onclick: () => { try { replacePlan(C.validatePlan(JSON.parse(previous))); } catch (error) { fail(error); } } }, "Revino la planul dinaintea înlocuirii"),
+    ),
+    h("label", { class: "file-field" }, h("span", null, "Restaurează dintr-un fișier"), file),
+    message,
+    pending,
+  );
+}
+
+// ---------- Setări ----------
+function settingsPage(p) {
+  return [
+    heading("Setări", "Actualizează soldul, perioada planului și cursurile valutare.", linkButton("primary", "#/onboarding", "Configurează un plan ", icon("arrow-right", 16))),
+    fxPanel(p),
+    h(
+      "div",
+      { class: "split" },
+      editor({
+        id: "account",
+        title: "Cont și perioadă",
+        fields: [
+          { ...amountField, label: "Sold disponibil · " + p.account.currency, allowZero: true },
+          currencyField("Moneda de bază"),
+          { name: "mode", label: "Perioada planului", options: [["ongoing", "Mereu (următoarele 12 luni)"], ["fixed", "Până la o dată"]] },
+          dateField("startDate", "Soldul este valabil din"),
+          dateField("targetDate", "Data țintă (doar „Până la o dată”)", true),
+          { name: "theme", label: "Temă", options: [["light", "Luminoasă"], ["dark", "Întunecată"]] },
+        ],
+        initial: { amount: String(p.account.currentBalance / 100), currency: p.account.currency, mode: p.ongoing ? "ongoing" : "fixed", startDate: p.startDate, targetDate: p.ongoing ? "" : p.targetDate, theme: p.theme },
+        submit: (v) => {
+          const ongoing = v.mode === "ongoing";
+          const amount = C.parseDecimal(v.amount);
+          // Un sold nou este valabil de azi, nu de la data veche.
+          const startDate = ongoing && amount !== p.account.currentBalance && v.startDate === p.startDate ? C.today() : v.startDate;
+          const targetDate = ongoing ? C.roll({ ongoing }).targetDate : v.targetDate;
+          if (!targetDate || startDate >= targetDate) return "Data țintă trebuie să fie după începutul planului.";
+          if (!ongoing && targetDate.slice(0, 4) > String(Number(startDate.slice(0, 4)) + 10)) return "Perioada planului poate acoperi cel mult aproximativ 10 ani.";
+          save({
+            ...p,
+            ongoing,
+            startDate,
+            targetDate,
+            theme: v.theme,
+            account: { ...p.account, currency: v.currency, currentBalance: C.convert(p, amount, p.account.currency, v.currency) },
+          });
+          render();
+          notify("Salvat.");
+        },
+      }),
+      editor({
+        id: "rates",
+        title: "Cursuri de rezervă · 1 EUR",
+        fields: C.CURRENCIES.filter((c) => c !== "EUR").map((c) => ({ name: c, label: c, type: "decimal", places: 6 })),
+        initial: Object.fromEntries(C.CURRENCIES.map((c) => [c, String(p.rates[c] / C.SCALE)])),
+        submit: (v) => {
+          if ([v.RON, v.GBP, v.USD].some((value) => Number(value.replace(",", ".")) > 10000))
+            return "Cursul trebuie să fie de maximum 10.000 de unități pentru 1 EUR.";
+          save({ ...p, rates: { ...p.rates, EUR: C.SCALE, RON: C.parseDecimal(v.RON, 6), GBP: C.parseDecimal(v.GBP, 6), USD: C.parseDecimal(v.USD, 6) } });
+          render();
+          notify("Salvat.");
+        },
+      }),
+      editor({
+        id: "category",
+        title: "Categorie proprie",
+        fields: [{ name: "category", label: "Denumire" }],
+        initial: { category: "" },
+        label: "Adaugă categorie",
+        submit: (v) => {
+          if (p.categories.some((c) => c.toLocaleLowerCase("ro") === v.category.toLocaleLowerCase("ro"))) return "Categoria există deja.";
+          save({ ...p, categories: [...p.categories, v.category] });
+          render();
+          notify("Categorie adăugată.");
+        },
+      }),
+      card("editor", h("h2", null, "Categorii disponibile"), h("div", { class: "tags" }, p.categories.map((c) => h("span", null, c)))),
+      backupCard(),
+    ),
+    h("p", { class: "muted" }, "Home - CashFlow · versiunea " + VERSION),
+  ];
+}
+
+// ---------- configurare în 5 pași ----------
+const STEPS = [
+  ["Câți bani ai acum?", () => [{ ...amountField, label: "Sold disponibil", allowZero: true }]],
+  ["În ce monedă?", () => [currencyField()]],
+  ["Cât vrei să păstrezi mereu?", () => [{ ...amountField, name: "protected", label: "Sumă protejată", allowZero: true }]],
+  ["Cât încasezi lunar?", () => [{ ...amountField, name: "income", label: "Venit lunar", allowZero: true }, dateField("incomeDate", "Următoarea încasare")]],
+  ["Care sunt cheltuielile tale lunare?", () => [{ ...amountField, name: "monthly", label: "Total lunar în moneda de bază", allowZero: true }, dateField("monthlyDate", "Următoarea plată")]],
+];
+function buildPlan(p, v) {
+  const currency = v.currency;
+  const startDate = C.today();
+  const protectedAmount = C.parseDecimal(v.protected);
+  const monthly = C.parseDecimal(v.monthly);
+  const income = C.parseDecimal(v.income);
+  const repeat = (name, amount, type, from) =>
+    amount ? [{ id: crypto.randomUUID(), name, amount, currency, type, frequency: "monthly", startDate: from }] : [];
+  return C.roll({
+    account: { ...p.account, currency, currentBalance: C.parseDecimal(v.amount) },
+    startDate,
+    ongoing: true,
+    transactions: [],
+    specials: [],
+    goals: protectedAmount ? [{ id: crypto.randomUUID(), name: "Rezervă de economii", protectedAmount, currency, targetDate: C.roll({ ongoing: true }).targetDate }] : [],
+    recurring: [...repeat("Venit lunar", income, "income", v.incomeDate), ...repeat("Cheltuieli lunare", monthly, "expense", v.monthlyDate)],
+    rates: { ...C.DEFAULT_RATES, ...p.rates },
+    fx: p.fx,
+    categories: [...C.CATEGORIES],
+    demo: false,
+    theme: p.theme,
+  });
+}
+function onboardingPage(p) {
+  ui.step ??= 0;
+  const nextMonth = C.monthAt(C.today(), 1);
+  ui.values ??= { currency: p.account.currency, incomeDate: nextMonth, monthlyDate: nextMonth };
+  const wrap = (subtitle, ...content) => h("div", { class: "onboarding" }, heading("Planul tău financiar", subtitle), ...content);
+  if (ui.candidate) {
+    const result = C.assess(ui.candidate);
+    return [
+      wrap(
+        "Rezultatul inițial",
+        card(
+          "editor",
+          metricIcon("green", "target", 21),
+          h("h2", null, `Cu aceste date, peste 12 luni vei avea aproximativ ${C.money(result.balance, ui.candidate.account.currency, 0)}.`),
+          h("p", { class: "muted" }, "Salvarea înlocuiește planul deschis."),
+          h(
+            "div",
+            { class: "editor-actions" },
+            button("primary", { onclick: () => { try { save(ui.candidate, { keepPrevious: true }); ui = {}; location.hash = "#/dashboard"; } catch (error) { showError(error.message); } } }, "Salvează planul"),
+            button("outline", { onclick: () => { ui.candidate = null; render(); } }, "Înapoi"),
+          ),
+        ),
+      ),
+    ];
+  }
+  const [title, field] = STEPS[ui.step];
+  return [
+    wrap(
+      `Pasul ${ui.step + 1} din 5`,
+      h("progress", { "aria-label": "Progres configurare", value: ui.step + 1, max: 5 }),
+      editor({
+        id: "step" + ui.step,
+        title,
+        fields: field(),
+        initial: ui.values,
+        label: ui.step === 4 ? "Vezi rezultatul" : "Continuă",
+        cancel: ui.step > 0 ? () => { ui.step--; render(); } : null,
+        submit: (v) => {
+          const day = v.incomeDate || v.monthlyDate;
+          if (day && (day < C.today() || day > C.roll({ ongoing: true }).targetDate))
+            return "Alege o dată de azi până peste 12 luni.";
+          Object.assign(ui.values, v);
+          if (ui.step === 4) ui.candidate = buildPlan(p, ui.values);
+          else ui.step++;
+          render();
+          document.querySelector("main form [name]")?.focus();
+        },
+      }),
+    ),
+  ];
+}
+
+// ---------- ajutor ----------
+const HELP = [
+  ["Cum începi", "Completează cei 5 pași: soldul de acum, moneda, suma pe care vrei să o păstrezi, venitul lunar și cheltuielile lunare. Apoi detaliază fiecare sumă în meniu."],
+  ["Safe to spend", "Cât poți cheltui acum fără să cobori sub suma păstrată în următoarele 12 luni. Banii pe care încă nu i-ai încasat nu intră aici. Dacă apare „Deficit”, atât îți lipsește."],
+  ["Recurente", "Tot ce se repetă: salariu, chirie, facturi, rate. Alege cât de des și de la ce dată."],
+  ["Tranzacții", "Încasări și plăți unice. „Planificată” intră în calcul; „Efectuată” este deja inclusă în sold."],
+  ["Cheltuieli speciale", "Vacanțe, taxe, cumpărături mari. După ce le plătești, marchează-le „Plătită”."],
+  ["Obiective", "Sumele pe care vrei să le păstrezi. Se adună și se scad din Safe to spend."],
+  ["Simulator", "Vezi ce efect are o cheltuială sau un venit, fără să salvezi nimic până nu apeși „Aplică în plan”."],
+  ["Soldul", "Actualizează-l din când în când în Setări. Devine valabil din ziua în care îl schimbi."],
+  ["Datele tale", "Stau doar în acest browser. Descarcă din când în când o copie din Setări; dacă ștergi datele site-ului, se pierd."],
+];
+const helpPage = () => [
+  heading("Ajutor", "Cum funcționează Home - CashFlow."),
+  h("div", { class: "split" }, HELP.map(([title, body]) => card("editor", h("h2", null, title), h("p", { class: "muted" }, body)))),
+];
+
+// ---------- cadru ----------
+const NAV = [
+  ["dashboard", "Acasă", "house"],
+  ["transactions", "Tranzacții", "arrow-left-right"],
+  ["plan", "Plan lunar", "calendar-days", "Plan"],
+  ["recurring", "Recurente", "repeat-2"],
+  ["special-expenses", "Cheltuieli speciale", "receipt-text"],
+  ["goals", "Obiective", "target"],
+  ["simulator", "Simulator", "activity", "Analiză"],
+  ["settings", "Setări", "settings"],
+];
+// Pagini fără loc în meniu.
+const TITLES = { onboarding: "Configurare", help: "Ajutor" };
+const MOBILE = [0, 1, 2, 6, 7].map((i) => NAV[i]);
+const route = () => {
+  const [path, query] = location.hash.replace(/^#\/?/, "").split("?");
+  const known = NAV.some(([key]) => key === path) || path in TITLES;
+  return { path: known ? path : "dashboard", query: query || "" };
+};
+const brand = (extra, size) =>
+  h("a", { href: "#/dashboard", class: "brand " + extra }, h("span", { class: "brand-mark" }, icon("chart-no-axes-combined", size)), h("span", null, "Home - ", h("span", { class: "brand-accent" }, "CashFlow")));
+
+function frame() {
+  const links = (items, path, mobile) =>
+    items.map(([key, label, glyph, short]) =>
+      h("a", { href: "#/" + key, class: path === key ? "nav-link current" : "nav-link", "aria-current": path === key ? "page" : null }, icon(glyph, 19), h("span", null, mobile ? (short ?? label) : label)),
+    );
+  const { path } = route();
+  return [
+    h("a", { class: "skip", href: "#main", onclick: (e) => { e.preventDefault(); document.getElementById("main").focus(); } }, "Sari la conținut"),
+    h(
+      "aside",
+      { class: "sidebar" },
+      brand("", 22),
+      h("nav", { "aria-label": "Principală" }, h("div", { class: "nav-caption" }, "SPAȚIUL TĂU"), links(NAV.slice(0, 7), path), h("div", { class: "nav-caption preferences" }, "PREFERINȚE"), links(NAV.slice(7), path)),
+      h(
+        "div",
+        { class: "side-bottom" },
+        revision === null && h("a", { class: "side-setup", href: "#/onboarding" }, icon("sparkles", 17), h("span", null, "Creează planul tău")),
+        h("a", { class: "profile", href: "#/plan" }, h("span", { class: "avatar" }, icon("wallet", 16)), h("span", null, h("b", null, "Planul meu"), h("small", null, `${plan?.account.currency ?? "EUR"} · Monedă de bază`)), icon("chevron-right", 14)),
+      ),
+    ),
+    h(
+      "div",
+      { class: "main-shell" },
+      h(
+        "header",
+        { class: "topbar" },
+        brand("mobile-brand", 18),
+        h("span", { class: "breadcrumb" }, icon("layers-3", 17), " Spațiul meu ", h("span", null, "/"), " " + (NAV.find(([key]) => key === path)?.[1] ?? TITLES[path])),
+        h(
+          "div",
+          { class: "top-actions" },
+          button("outline", {
+            class: "icon-button",
+            "data-key": "theme",
+            "aria-label": "Schimbă tema",
+            disabled: !plan,
+            onclick: () => {
+              try {
+                save({ ...plan, theme: plan.theme === "dark" ? "light" : "dark" });
+                render({ keep: true });
+              } catch (error) {
+                showError(error.message);
+              }
+            },
+          }, icon(plan?.theme === "dark" ? "sun" : "moon", 17)),
+          h("a", { class: "help", href: "#/help", "aria-label": "Ajutor" }, icon("circle-question-mark", 20)),
+        ),
+      ),
+      h("main", { id: "main", class: "main-content", tabindex: "-1" }),
+    ),
+    h("nav", { class: "bottom-nav", "aria-label": "Navigație mobilă" }, links(MOBILE, path, true)),
+  ];
+}
+
+function damagedPage() {
+  return [
+    heading("Planul salvat nu poate fi citit", "Nu am șters nimic. Descarcă datele, apoi restaurează o copie bună sau începe din nou."),
+    h(
+      "div",
+      { class: "quick-links" },
+      button("outline", { onclick: () => download("home-cashflow-date-stricate.txt", damaged) }, "Descarcă datele"),
+      button("outline", { onclick: () => { localStorage.setItem(DAMAGED_KEY, damaged); localStorage.removeItem(PLAN_KEY); load(); render(); } }, "Începe din nou (păstrează o copie internă)"),
+    ),
+    backupCard(),
+  ];
+}
+
+const PAGES = {
+  dashboard: dashboardPage,
+  plan: planPage,
+  simulator: simulatorPage,
+  settings: settingsPage,
+  onboarding: onboardingPage,
+  help: helpPage,
+};
+
+function render({ keep = false } = {}) {
+  const app = document.getElementById("app");
+  const { path } = route();
+  // Ce e scris în formulare și elementul focalizat supraviețuiesc redesenării.
+  const typed = keep ? [...app.querySelectorAll("input[data-key], select[data-key]")].map((el) => [el.dataset.key, el.value]) : [];
+  const focused = document.activeElement?.dataset?.key;
+  const scroll = window.scrollY;
+  document.documentElement.dataset.theme = plan?.theme ?? "light";
+  ui.redraw = null;
+  app.replaceChildren(...frame().filter(Boolean));
+  let content;
+  try {
+    content = damaged !== null ? damagedPage() : SECTIONS[path] ? itemsPage(mergedPlan(), path) : PAGES[path](mergedPlan());
+  } catch (error) {
+    content = [heading("Ceva nu a mers", error.message)];
+  }
+  const update =
+    updated &&
+    h("p", { class: "note", role: "status" }, `Versiunea ${updated} a fost instalată. `, button("primary", { onclick: () => location.reload() }, "Reîncarcă"));
+  document.getElementById("main").append(
+    ...[update, errorMessage && h("div", { role: "alert", class: "form-error" }, errorMessage), ...content].filter(Boolean),
+  );
+  for (const [key, value] of typed) {
+    const el = app.querySelector(`[data-key="${key}"]`);
+    if (el && el.value !== value) {
+      el.value = value;
+      el.dispatchEvent(new Event(el.tagName === "SELECT" ? "change" : "input", { bubbles: true }));
+    }
+  }
+  if (focused) app.querySelector(`[data-key="${focused}"]`)?.focus({ preventScroll: true });
+  if (keep) window.scrollTo(0, scroll);
+  document.title = (NAV.find(([key]) => key === path)?.[1] ?? TITLES[path]) + " · Home - CashFlow";
+}
+
+function showError(message) {
+  errorMessage = message;
+  render();
+  window.scrollTo(0, 0);
+}
+let noticeTimer;
+function notify(message) {
+  document.querySelector(".notice-bar")?.remove();
+  clearTimeout(noticeTimer);
+  const bar = h("p", { class: "notice-bar", role: "status" }, message);
+  document.getElementById("main").prepend(bar);
+  window.scrollTo(0, 0);
+  noticeTimer = setTimeout(() => bar.remove(), 6000);
+}
+
+function navigate() {
+  const { path, query } = route();
+  ui = {};
+  errorMessage = "";
+  if (query === "new" && SECTIONS[path]) {
+    ui.editing = "new";
+    history.replaceState(null, "", "#/" + path);
+  }
+  render();
+  if (query === "fx") document.getElementById("curs-valutar")?.scrollIntoView();
+  else window.scrollTo(0, 0);
+}
+
+addEventListener("hashchange", () => {
+  navigate();
+  (ui.editing ? document.querySelector("main form [name]") : document.getElementById("main"))?.focus({ preventScroll: true });
+});
+addEventListener("storage", (event) => {
+  if (event.key !== PLAN_KEY && event.key !== null) return;
+  load();
+  ui.editing = ui.deleting = ui.candidate = null;
+  render();
+  notify("Planul a fost actualizat din altă fereastră.");
+});
+let resizeTimer;
+addEventListener("resize", () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => ui.redraw?.(), 100);
+});
+const checkRates = () => {
+  if (document.visibilityState === "visible") checkVersion();
+  if (document.visibilityState === "visible" && Date.now() - lastCheck >= FEED_INTERVAL) refreshRates();
+};
+document.addEventListener("visibilitychange", checkRates);
+addEventListener("focus", checkVersion);
+addEventListener("online", () => refreshRates());
+setInterval(checkRates, FEED_INTERVAL);
+
+// Versiunea web (https) se instalează din Edge și se actualizează singură.
+if ("serviceWorker" in navigator && location.protocol !== "file:" && location.hostname !== "tauri.localhost") {
+  document.head.append(h("link", { rel: "manifest", href: "manifest.webmanifest" }));
+  navigator.serviceWorker.register("sw.js").catch(() => {});
+  navigator.storage?.persist?.();
+}
+
+load();
+loadBook();
+// La prima pornire începe direct cu configurarea.
+if (revision === null && !location.hash) history.replaceState(null, "", "#/onboarding");
+navigate();
+refreshRates();
