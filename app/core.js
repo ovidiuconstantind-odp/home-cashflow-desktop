@@ -49,7 +49,8 @@
         ? monthAt(item.startDate, index * cadence, originalDay)
         : iso(new Date(Date.parse(item.startDate) + index * 7 * 86400000));
       if (date > through || (item.endDate && date > item.endDate)) break;
-      if (date >= from) dates.push(date);
+      // "skip": apariții schimbate doar pentru o lună; au rândul lor separat.
+      if (date >= from && !item.skip?.includes(date)) dates.push(date);
     }
     return dates;
   }
@@ -246,8 +247,86 @@
     const kept = assess(plan).protectedAmount;
     return { ...plan, account: { ...plan.account, currentBalance: plan.account.currentBalance - kept }, goals: [] };
   }
-  function assess(plan) {
+  // Toate cheltuielile din luna zilei date, și cele deja făcute.
+  function monthExpenses(plan, day) {
+    const from = day.slice(0, 7) + "-01";
+    const through = dayBefore(monthAt(from, 1));
+    const inMonth = (date) => date >= from && date <= through;
+    const list = [];
+    const push = (date, name, amount, currency, done) =>
+      list.push({ date, name, amount: convert(plan, amount, currency, plan.account.currency), done });
+    for (const tx of plan.transactions)
+      if (tx.type === "expense" && inMonth(tx.date))
+        push(tx.date, tx.description, tx.baseAmount, tx.baseCurrency, tx.status === "actual");
+    for (const item of plan.recurring)
+      if (item.type === "expense")
+        for (const date of occurrences(item, from, through)) push(date, item.name, item.amount, item.currency, false);
+    for (const item of plan.specials)
+      if (inMonth(item.date)) push(item.date, item.name, item.amount, item.currency, item.paid);
+    let income = 0;
+    const earn = (amount, currency) => (income = add(income, convert(plan, amount, currency, plan.account.currency)));
+    for (const tx of plan.transactions) if (tx.type === "income" && inMonth(tx.date)) earn(tx.baseAmount, tx.baseCurrency);
+    for (const item of plan.recurring)
+      if (item.type === "income") for (let i = occurrences(item, from, through).length; i > 0; i--) earn(item.amount, item.currency);
+    list.sort((a, b) => a.date.localeCompare(b.date));
+    let total = 0;
+    let ahead = 0;
+    for (const row of list) {
+      total = add(total, row.amount);
+      if (!row.done && row.date >= day) ahead = add(ahead, row.amount);
+    }
+    return { from, through, list, total, ahead, income };
+  }
+  // Planul văzut în ziua dată: ce avea termen până atunci este deja în sold. Doar pentru afișare.
+  // shortcut: ce e planificat se consideră plătit la dată; o confirmare per plată dacă nu ajunge.
+  function asOf(plan, day = today()) {
+    const last = dayBefore(dayBefore(plan.targetDate));
+    const through = day < last ? day : last;
+    if (through < plan.startDate) return plan;
+    const startDate = iso(new Date(Date.parse(through) + 86400000));
+    let balance = plan.account.currentBalance;
+    for (const movement of project(plan, startDate).movements) balance = add(balance, movement.amount);
+    // "Efectuată" din ziua soldului sau dinainte este deja în sold.
+    for (const tx of plan.transactions)
+      if (tx.status === "actual" && tx.date > plan.startDate && tx.date <= through)
+        balance = add(balance, (tx.type === "income" ? 1 : -1) * convert(plan, tx.baseAmount, tx.baseCurrency, plan.account.currency));
+    return { ...plan, startDate, account: { ...plan.account, currentBalance: balance } };
+  }
+  const addDays = (date, days) => iso(new Date(Date.parse(date) + days * 86400000));
+  // Tot ce intră într-o lună ("2027-01"), cu rândul din care vine.
+  function monthEntries(plan, month) {
+    const from = month + "-01";
+    const through = dayBefore(monthAt(from, 1));
+    const rows = [];
+    const push = (section, item, date, name, type, amount, currency) =>
+      rows.push({ section, id: item.id, date, name, type, done: item.status === "actual" || item.paid === true, amount: convert(plan, amount, currency, plan.account.currency) });
+    for (const tx of plan.transactions)
+      if (tx.date >= from && tx.date <= through) push("transactions", tx, tx.date, tx.description, tx.type, tx.baseAmount, tx.baseCurrency);
+    for (const item of plan.recurring)
+      for (const date of occurrences(item, from, through)) push("recurring", item, date, item.name, item.type, item.amount, item.currency);
+    for (const item of plan.specials)
+      if (item.date >= from && item.date <= through) push("special-expenses", item, item.date, item.name, "expense", item.amount, item.currency);
+    return rows.sort((a, b) => a.date.localeCompare(b.date));
+  }
+  // O singură apariție a unei recurențe devine tranzacție proprie, editabilă separat.
+  function detach(plan, id, date, newId) {
+    const item = plan.recurring.find((r) => r.id === id);
+    const entry = snapshot(plan, { id: newId, accountId: plan.account.id, type: item.type, amount: item.amount, currency: item.currency, date, category: "Altele", description: item.name, status: "planned" });
+    return {
+      ...plan,
+      recurring: plan.recurring.map((r) => (r.id === id ? { ...r, skip: [...(r.skip ?? []), date] } : r)),
+      transactions: [...plan.transactions, entry],
+    };
+  }
+  function assess(plan, day = today()) {
     const projection = project(plan);
+    // Plăți puse deoparte: până la finalul lunii și cel puțin 7 zile înainte.
+    const anchor = plan.startDate <= addDays(day, 1) ? day : plan.startDate;
+    const monthEnd = dayBefore(monthAt(anchor.slice(0, 7) + "-01", 1));
+    const dueUntil = monthEnd > addDays(anchor, 7) ? monthEnd : addDays(anchor, 7);
+    let due = 0;
+    for (const movement of projection.movements)
+      if (movement.amount < 0 && movement.date <= dueUntil) due = add(due, -movement.amount);
     const protectedAmount = plan.goals.reduce(
       (total, goal) =>
         add(
@@ -261,10 +340,13 @@
         ),
       0,
     );
-    // Fără dată de final se poate cheltui doar cât lasă punctul cel mai de jos:
-    // altfel s-ar număra venituri care încă n-au venit.
-    const reachable = plan.ongoing ? projection.minimum : projection.balance;
-    const margin = add(reachable, -protectedAmount);
+    // Banii de acum, fără obiectiv și fără plățile apropiate. Veniturile neîncasate nu cresc suma;
+    // o problemă mai târziu (cu tot cu ce urmează să vină) o poate doar micșora.
+    const inHand = add(add(plan.account.currentBalance, -protectedAmount), -due);
+    const later = plan.ongoing
+      ? add(projection.minimum, -protectedAmount)
+      : Math.min(add(projection.balance, -protectedAmount), projection.minimum);
+    const margin = Math.min(inHand, later);
     const liquidityShortfall = Math.max(0, -projection.minimum);
     const status =
       margin < 0
@@ -277,6 +359,9 @@
       ...projection,
       protectedAmount,
       margin,
+      inHand,
+      due,
+      dueUntil,
       liquidityShortfall,
       status,
     };
@@ -455,6 +540,7 @@
           frequency: oneOf(r.frequency, FREQUENCIES),
           startDate: date(r.startDate),
           endDate: r.endDate === undefined ? undefined : date(r.endDate),
+          skip: r.skip === undefined ? undefined : Array.isArray(r.skip) ? r.skip.map(date) : invalid(),
         };
         check(!item.endDate || item.endDate >= item.startDate);
         return item;
@@ -548,7 +634,7 @@
     snapshot,
     project,
     assess,
-    between, withoutProtected,
+    between, withoutProtected, monthEntries, detach, asOf, monthExpenses,
     withScenario,
     validBook,
     normalizeBnr,

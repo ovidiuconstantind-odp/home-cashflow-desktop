@@ -70,6 +70,10 @@ button:disabled {
   outline: 2px solid #8a77ff;
   outline-offset: 3px;
 }
+/* conținutul primește focus la schimbarea paginii; un chenar în jurul lui pare defect */
+#main:focus {
+  outline: none;
+}
 h1,
 h2,
 p {
@@ -1024,7 +1028,34 @@ button.button, a.button { font-family: inherit; }
   .metric:hover, .month-card:hover { transform: translateY(-3px); }
   .button { transition: transform 0.12s ease; }
   .button:active { transform: scale(0.96); }
+
+  /* intrare pe rând */
+  .enter .metric-grid > *, .enter .hero-month dl > div, .enter .hero-month li, .enter .event { animation: rise 0.4s ease backwards; }
+  .enter .metric-grid > :nth-child(2), .enter .hero-month dl > :nth-child(2), .enter .hero-month li:nth-child(2), .enter .event:nth-child(2) { animation-delay: 0.08s; }
+  .enter .metric-grid > :nth-child(3), .enter .hero-month dl > :nth-child(3), .enter .hero-month li:nth-child(3), .enter .event:nth-child(3) { animation-delay: 0.16s; }
+  .enter .hero-month dl > :nth-child(4), .enter .hero-month li:nth-child(n + 4) { animation-delay: 0.24s; }
+  .enter progress { transform-origin: left; animation: grow 0.8s ease backwards; }
+
+  /* reacții la mouse și click */
+  .metric { transition: transform 0.18s ease, box-shadow 0.18s ease; }
+  .metric:hover { box-shadow: 0 12px 26px #3a2a8a22; }
+  .card-eye { transition: transform 0.15s ease, background 0.15s ease; }
+  .card-eye:hover { transform: scale(1.14); }
+  .card-eye:active { transform: scale(0.88); }
+  .card-eye svg { animation: pop 0.3s ease; }
+  .metric > .metric-icon { transition: transform 0.25s ease; }
+  .metric:hover > .metric-icon { transform: rotate(-8deg) scale(1.1); }
+  .hero-month li, .hero-month dl > div, .event { transition: transform 0.15s ease, background 0.15s ease; }
+  .hero-month li:hover, .hero-month dl > div:hover { background: #f8f6ff1c; }
+  .hero-month dl > div:hover { transform: translateX(4px); }
+  .event:hover { transform: translateX(4px); }
+  .hero-link svg { transition: transform 0.2s ease; }
+  .hero-link:hover svg:last-child { transform: translate(3px, -3px); }
+  .hero-deco-inner { animation: breathe 9s ease-in-out infinite; }
 }
+@keyframes grow { from { transform: scaleX(0); } }
+@keyframes pop { 50% { transform: scale(1.35); } }
+@keyframes breathe { 50% { transform: scale(1.12) translate(-14px, -8px); } }
 @keyframes rise { from { opacity: 0; transform: translateY(10px); } }
 @keyframes draw { from { stroke-dashoffset: 1; } }
 
@@ -1037,3 +1068,111 @@ button.button, a.button { font-family: inherit; }
 .quiet { border: 0; padding: 0; background: none; cursor: default; justify-self: start; align-self: flex-start; width: max-content; border-radius: 11px; }
 .metric-grid > .metric.solo { grid-column: 1 / -1; }
 .discreet [data-form="account"] input[name="amount"]:not(:focus) { -webkit-text-security: disc; }
+
+/* luna curentă în cardul mare */
+.hero-body { display: flex; flex-wrap: wrap; gap: 22px; }
+.hero-main { flex: 0 1 auto; min-width: 0; max-width: 100%; }
+.hero-main p { max-width: 215px; }
+.hero-month { flex: 1 1 230px; min-width: 0; padding: 16px 16px; border-radius: 12px; background: #f8f6ff12; border: 1px solid #efeaff2e; }
+.metric { position: relative; }
+.card-eye { position: absolute; top: 12px; right: 12px; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 9px; border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; }
+.card-eye:hover { color: var(--text); background: var(--bg); }
+.hero-month h2 { font-size: 15px; text-transform: capitalize; color: #fff; }
+.hero .hero-month p { margin: 3px 0 6px; }
+.hero-month dl { margin: 8px 0; }
+.hero-month dl > div { padding: 5px 0; border-color: #efeaff1f; }
+.hero-month dt { font-size: 12px; color: #cfc4ff; }
+.hero-month dd { font-size: 15px; font-weight: 700; white-space: nowrap; }
+.hero-month ul { list-style: none; margin: 0; padding: 0; max-height: 264px; overflow: hidden auto; scrollbar-width: thin; scrollbar-color: #b0a2ff66 transparent; }
+.hero-month li { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; gap: 8px; padding: 5px 0; border-top: 1px solid #efeaff1f; font-size: 12px; }
+.hero-month li small { color: #cfc4ff; }
+.hero-month li span { overflow-wrap: anywhere; }
+.hero-month li.done span, .hero-month li.done b { opacity: 0.65; }
+
+/* atenționări */
+.assistant { margin-bottom: 14px; padding: 14px 18px; }
+.assistant h2 { font-size: 15px; margin-bottom: 6px; }
+.assistant ul { list-style: none; margin: 0; padding: 0; }
+.assistant li { position: relative; padding: 4px 0 4px 18px; font-size: 13px; }
+.assistant li::before { content: ""; position: absolute; left: 0; top: 11px; width: 8px; height: 8px; border-radius: 50%; background: #8a77ff; }
+.assistant li.bad::before { background: #d9485f; }
+.assistant li.bad { font-weight: 700; }
+.assistant li.warn::before { background: #d98a1f; }
+.assistant li.good::before { background: #1f8a68; }
+
+/* fundal viu: pete de culoare care plutesc în spatele fiecărei pagini */
+body::before, body::after { content: ""; position: fixed; inset: -20vmax; z-index: -1; pointer-events: none; }
+body::before { background: radial-gradient(circle at 22% 28%, #8a77ff4d, transparent 30%), radial-gradient(circle at 78% 72%, #3fc9b03d, transparent 28%); }
+body::after { background: radial-gradient(circle at 72% 22%, #ff8fb83b, transparent 26%), radial-gradient(circle at 28% 78%, #5aa9ff40, transparent 30%); }
+:root[data-theme="dark"] body::before, :root[data-theme="dark"] body::after { opacity: 0.6; }
+@media (prefers-reduced-motion: no-preference) {
+  body::before { animation: drift 24s ease-in-out infinite alternate; }
+  body::after { animation: drift 31s ease-in-out infinite alternate-reverse; }
+}
+@keyframes drift { 50% { transform: translate(7vmax, -5vmax) scale(1.12); } 100% { transform: translate(-6vmax, 6vmax) scale(0.95); } }
+@media print { body::before, body::after { display: none; } }
+
+/* luna deschisă pentru editare */
+.month-panel { margin-bottom: 16px; padding: 18px; }
+.month-panel li { display: grid; grid-template-columns: 56px minmax(0, 1fr) auto; gap: 6px 12px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); }
+.month-panel li > span { display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.month-panel li small { color: var(--muted); }
+.row-actions { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+.month-link { text-decoration: underline; text-underline-offset: 3px; color: var(--primary); }
+:root[data-theme="dark"] .month-link { color: #b9adff; }
+.month-card > .button { margin-top: 10px; }
+
+.expense-hint { margin-top: 10px; padding: 9px 11px; border-radius: 9px; font-size: 13px; background: var(--green-bg); }
+.expense-hint.warn { background: #d98a1f26; }
+.expense-hint.bad { background: #d9485f26; font-weight: 700; }
+
+/* răspunsul la o modificare */
+.toast { position: fixed; z-index: 40; right: 16px; bottom: 84px; max-width: min(360px, calc(100vw - 32px)); margin: 0; padding: 12px 14px; border-radius: 12px; font-size: 13px; background: var(--surface); color: var(--text); border: 1px solid var(--line); border-left: 5px solid #1f8a68; box-shadow: 0 14px 34px #1d175033; }
+.toast.warn { border-left-color: #d98a1f; }
+.toast.bad { border-left-color: #d9485f; font-weight: 700; }
+@media (min-width: 900px) { .toast { bottom: 20px; } }
+@media (prefers-reduced-motion: no-preference) { .toast { animation: rise 0.3s ease; } }
+.assistant { border-left: 5px solid #1f8a68; }
+.assistant.warn { border-left-color: #d98a1f; }
+.assistant.bad { border-left-color: #d9485f; }
+
+/* fundal viu: cercuri concentrice care respiră și plutesc încet */
+.wallpaper { position: fixed; inset: 0; overflow: hidden; z-index: -1; pointer-events: none; }
+.wallpaper span { position: absolute; border-radius: 50%; border: 1px solid #7c66f04d; background: #8a77ff08; }
+.wallpaper span::before, .wallpaper span::after { content: ""; position: absolute; inset: -42px; border-radius: 50%; border: 1px solid #7c66f033; }
+.wallpaper span::after { inset: -96px; border-color: #7c66f020; }
+.wallpaper span:nth-child(1) { left: -8%; top: -6%; width: 420px; height: 420px; animation: drift-ring 22s ease-in-out 0s infinite alternate; }
+.wallpaper span:nth-child(2) { left: 72%; top: -12%; width: 560px; height: 560px; animation: drift-ring 29s ease-in-out -4s infinite alternate; }
+.wallpaper span:nth-child(3) { left: 38%; top: 38%; width: 300px; height: 300px; animation: drift-ring 19s ease-in-out -8s infinite alternate; }
+.wallpaper span:nth-child(4) { left: -10%; top: 66%; width: 520px; height: 520px; animation: drift-ring 33s ease-in-out -12s infinite alternate; }
+.wallpaper span:nth-child(5) { left: 78%; top: 62%; width: 380px; height: 380px; animation: drift-ring 25s ease-in-out -16s infinite alternate; }
+@keyframes drift-ring { 50% { transform: translate(46px, -34px) scale(1.14); } 100% { transform: translate(-40px, 30px) scale(0.92); } }
+.sidebar, .topbar, .bottom-nav { background: color-mix(in srgb, var(--surface) 62%, transparent); }
+:root[data-theme="dark"] .wallpaper span { opacity: 0.55; }
+@media (prefers-reduced-motion: reduce) { .wallpaper span { animation: none !important; } }
+@media print { .wallpaper { display: none; } }
+
+/* cardul mare cu două fețe */
+.hero { transition: transform 0.22s ease; }
+.hero.turning { transform: perspective(1100px) rotateY(90deg); }
+button.hero-tag { cursor: pointer; color: inherit; font-family: inherit; }
+button.hero-tag:hover { background: #f8f6ff35; }
+.hero .month-sums { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 8px; margin: 8px 0 10px; }
+.hero .month-sums > div { display: block; padding: 0; border: 0; }
+.hero .month-sums > div:hover { background: none; transform: none; }
+.hero .month-sums dt { font-size: 11px; color: #cfc4ff; }
+.hero .month-sums dd { font-size: 15px; font-weight: 700; text-align: left; white-space: nowrap; }
+.hero-month li { display: block; padding: 0; }
+.hero-month li a { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; gap: 8px; padding: 5px 0; }
+.hero-month li a:hover span { text-decoration: underline; }
+.hero-month li a.done { opacity: 0.65; }
+.hero-month li b.in { color: #8ff0cd; }
+.face.back h2 { font-size: 17px; color: #fff; }
+.face.back table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.face.back th, .face.back td { padding: 8px 6px; border-bottom: 1px solid #efeaff24; text-align: right; white-space: nowrap; }
+.face.back th:first-child { text-align: left; }
+.face.back thead th { font-size: 11px; color: #cfc4ff; font-weight: 600; }
+.face.back a { text-decoration: underline; text-underline-offset: 3px; }
+.face.back { overflow-x: auto; }
+.face.back th small { display: block; font-weight: 400; color: #cfc4ff; }
+@media (max-width: 520px) { .face.back table { font-size: 11px; } .face.back th, .face.back td { padding: 7px 2px; } .face.back thead th { font-size: 10px; } }

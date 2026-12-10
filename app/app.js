@@ -27,6 +27,7 @@ let masked = localStorage.getItem(HIDE_KEY) === "1";
 // Singurul loc care scrie sume pe ecran.
 const money = (...args) => (masked ? "••••" : C.money(...args));
 function toggleAmounts() {
+  toast();
   masked = !masked;
   try {
     localStorage.setItem(HIDE_KEY, masked ? "1" : "0");
@@ -36,14 +37,28 @@ function toggleAmounts() {
   render({ keep: true });
 }
 
-// Vizualizare discretă: obiectivul și banii lui nu apar. Datele salvate rămân întregi.
+// Obiectivul are trei trepte: "0" afișat, "2" suma ascunsă, "1" pus deoparte (nu mai e luat în calcul).
+// Datele salvate rămân întregi.
 const VIEW_KEY = "baniclari.view.v1";
-let discreet = localStorage.getItem(VIEW_KEY) === "1";
-const view = (p) => (discreet ? C.withoutProtected(p) : p);
+const GOAL_STEPS = {
+  0: { next: "2", icon: "eye", action: "Ascunde suma obiectivului" },
+  2: { next: "1", icon: "eye-off", action: "Nu mai lua obiectivul în calcul" },
+  1: { next: "0", icon: "lock", action: "Arată obiectivul" },
+};
+let goalStep = localStorage.getItem(VIEW_KEY);
+if (!GOAL_STEPS[goalStep]) goalStep = "0";
+let discreet = goalStep === "1";
+const view = (p) => {
+  const now = C.asOf(p);
+  return discreet ? C.withoutProtected(now) : now;
+};
+const goalMoney = (value, currency) => (goalStep === "0" ? money(value, currency, 0) : "••••");
 function toggleView() {
-  discreet = !discreet;
+  toast();
+  goalStep = GOAL_STEPS[goalStep].next;
+  discreet = goalStep === "1";
   try {
-    localStorage.setItem(VIEW_KEY, discreet ? "1" : "0");
+    localStorage.setItem(VIEW_KEY, goalStep);
   } catch {
     // alegerea rămâne până la închidere
   }
@@ -115,6 +130,35 @@ function loadBook() {
   }
 }
 
+// Răspunsul la o modificare. Stă în afara paginii, ca redesenarea să nu îl șteargă.
+let toastTimer;
+function toast(tone, text) {
+  clearTimeout(toastTimer);
+  document.getElementById("toast")?.remove();
+  if (!text) return;
+  const box = h("p", { id: "toast", class: "toast " + tone, role: "status" }, text);
+  document.body.append(box);
+  toastTimer = setTimeout(() => box.remove(), tone === "bad" ? 12000 : 7000);
+}
+const MONEY_PARTS = ["account", "startDate", "targetDate", "ongoing", "transactions", "recurring", "specials", "goals"];
+function react(before, after) {
+  if (!before || MONEY_PARTS.every((key) => JSON.stringify(before[key]) === JSON.stringify(after[key]))) return;
+  try {
+    const was = C.assess(view(before));
+    const now = C.assess(view(after));
+    const cash = (v) => money(v, after.account.currency, 0);
+    const parts = [was.margin === now.margin ? `Salvat. Poți cheltui tot ${cash(now.margin)}.` : `Poți cheltui: ${cash(was.margin)} → ${cash(now.margin)}.`];
+    let tone = "good";
+    if (now.margin < 0) [tone, parts[1]] = ["bad", `Atenție: îți lipsesc ${cash(-now.margin)}.`];
+    else if (now.exhaustedOn) [tone, parts[1]] = ["bad", `Atenție: pe ${C.fullDate(now.exhaustedOn)} rămâi fără bani.`];
+    else if (now.margin < now.due) [tone, parts[1]] = ["warn", "Ai grijă, rezerva e mică."];
+    else if (now.margin < was.margin / 2) [tone, parts[1]] = ["warn", "Ai grijă, ai rămas cu mai puțin de jumătate."];
+    toast(tone, parts.join(" "));
+  } catch {
+    // un mesaj lipsă nu trebuie să strice salvarea
+  }
+}
+
 // Singurul loc care scrie planul. Aruncă dacă ceva nu e în regulă.
 // shortcut: un singur plan în localStorage (~5 MB); IndexedDB dacă apar istoric sau atașamente.
 function save(value, { keepPrevious = false, force = false } = {}) {
@@ -138,10 +182,12 @@ function save(value, { keepPrevious = false, force = false } = {}) {
   } catch {
     throw new Error("Modificările nu au fost salvate. Spațiul de stocare este plin sau blocat.");
   }
+  const before = plan;
   plan = checked;
   revision = text;
   damaged = null;
   errorMessage = "";
+  react(before, plan);
 }
 
 // ---------- actualizare ----------
@@ -281,7 +327,166 @@ function editor({ id, title, fields, initial, label = "Salvează", cancel, submi
 const heading = (title, description, action) =>
   h("div", { class: "page-heading" }, h("div", null, h("h1", null, title), h("p", null, description)), action);
 
+// ---------- cifre animate ----------
+const shownValues = new Map();
+// Suma finală este deja în pagină; animația doar numără până la ea.
+const counted = (key, value, currency, text) => {
+  if (text === "••••") {
+    shownValues.delete(key);
+    return text;
+  }
+  return h("span", { "data-count": key, "data-value": value, "data-currency": currency }, text);
+};
+function animateNumbers() {
+  const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  for (const el of document.querySelectorAll("[data-count]")) {
+    const to = Number(el.dataset.value);
+    const from = shownValues.get(el.dataset.count) ?? 0;
+    shownValues.set(el.dataset.count, to);
+    if (calm || from === to) continue;
+    const final = el.textContent;
+    const start = performance.now();
+    const step = (now) => {
+      const t = Math.min(1, Math.max(0, (now - start) / 700));
+      const value = Math.round((from + (to - from) * (1 - (1 - t) ** 3)) / 100) * 100;
+      el.textContent = t < 1 ? C.money(value, el.dataset.currency, 0) : final;
+      if (t < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+}
+
 // ---------- Acasă ----------
+// Ochi propriu pentru un card; "Ascunde sumele" din bara de sus acoperă tot.
+function ownEye(id, what) {
+  const key = HIDE_KEY + "." + id;
+  const hidden = masked || localStorage.getItem(key) === "1";
+  const label = (hidden ? "Arată " : "Ascunde ") + what;
+  const toggle = () => {
+    try {
+      localStorage.setItem(key, hidden ? "0" : "1");
+    } catch {
+      return;
+    }
+    render({ keep: true });
+  };
+  return {
+    cash: (value, currency) => (hidden ? "••••" : money(value, currency, 0)),
+    button: !masked && h("button", { type: "button", class: "card-eye", "data-key": "eye-" + id, "aria-label": label, title: label, "aria-pressed": String(hidden), onclick: toggle }, icon(hidden ? "eye-off" : "eye", 18)),
+  };
+}
+// Ce trebuie să știi azi, în ordinea urgenței.
+function notices(real, p, projection) {
+  const cash = (v) => money(v, p.account.currency, 0);
+  const today = C.today();
+  const list = [];
+  const tell = (tone, text, link) => list.push([tone, text, link]);
+  if (projection.margin < 0) tell("bad", `Îți lipsesc ${cash(-projection.margin)}. Amână ce poți și nu face cheltuieli noi.`);
+  if (projection.exhaustedOn) tell("bad", `Pe ${C.fullDate(projection.exhaustedOn)} rămâi fără bani dacă nu schimbi ceva.`);
+  const soon = C.between(projection.movements, p.startDate, new Date(Date.parse(p.startDate) + 7 * 86400000).toISOString().slice(0, 10));
+  if (soon.out > 0) tell("warn", `În următoarele 7 zile ai de plătit ${cash(soon.out)}: ${soon.top.map((t) => t.name).slice(0, 3).join(", ")}.`);
+  if (projection.margin >= 0 && projection.margin < projection.inHand) tell("warn", `Mai târziu e mai strâns: păstrează ${cash(projection.inHand - projection.margin)} pentru lunile următoare.`);
+  const month = C.monthExpenses(p, today);
+  if (month.total > month.income) tell("warn", `Luna aceasta cheltuielile depășesc veniturile cu ${cash(month.total - month.income)}.`);
+  if (month.income > 0) {
+    const waiting = C.monthEntries(p, today.slice(0, 7)).filter((r) => r.type === "income" && r.date > today).reduce((sum, r) => sum + r.amount, 0);
+    const note = waiting === 0 ? "" : waiting >= month.income ? ", încă neprimiți" : `, din care mai avem de primit ${cash(waiting)}`;
+    tell("info", `Luna aceasta încasăm ${cash(month.income)}${note}.`, h("a", { href: "#/plan?" + today.slice(0, 7), class: "month-link" }, "Vezi rândurile"));
+  }
+  const days = (date) => Math.round((Date.parse(date) - Date.parse(today)) / 86400000);
+  if (projection.margin >= 0 && projection.margin < projection.due) tell("warn", `Rezerva e mică: după plățile apropiate îți rămân doar ${cash(projection.margin)}.`);
+  const big = p.specials.filter((s) => !s.paid && days(s.date) > 7 && days(s.date) <= 60).sort((a, b) => a.date.localeCompare(b.date))[0];
+  if (big) tell("warn", `Peste ${days(big.date)} zile: ${big.name}, ${money(C.convert(p, big.amount, big.currency, p.account.currency), p.account.currency, 0)}. Pregătește banii din timp.`);
+  if (projection.margin > 0) tell("info", `Poți cheltui luna aceasta ${cash(projection.margin)}.`);
+  if (!list.some(([tone]) => tone !== "info")) tell("good", "Totul e în regulă. N-ai plăți în următoarele 7 zile.");
+  const worst = ["bad", "warn", "good"].find((tone) => list.some(([t]) => t === tone)) ?? "good";
+  return card("assistant " + worst, h("h2", null, "Ce trebuie să știi"), h("ul", null, list.map(([tone, text, link]) => h("li", { class: tone }, text, link && " ", link))));
+}
+// Fața cardului: luna în care suntem, cu fiecare venit și cheltuială.
+function thisMonth(p) {
+  const today = C.today();
+  const { from, total, income } = C.monthExpenses(p, today);
+  const rows = C.monthEntries(p, from.slice(0, 7));
+  const cash = (v) => money(v, p.account.currency, 0);
+  const row = (r) => {
+    const done = r.done || r.date <= today;
+    return h(
+      "li",
+      null,
+      h(
+        "a",
+        { href: `#/${r.section}?edit=${encodeURIComponent(r.id)}`, class: done ? "done" : null, title: "Editează " + r.name },
+        h("small", null, shortDate(r.date)),
+        h("span", null, (done ? "✓ " : "") + r.name),
+        h("b", { class: r.type === "income" ? "in" : null }, (r.type === "income" ? "+" : "−") + cash(r.amount)),
+      ),
+    );
+  };
+  return h(
+    "div",
+    { class: "hero-month" },
+    h("h2", null, monthName(from.slice(0, 7))),
+    h(
+      "dl",
+      { class: "month-sums" },
+      [
+        ["Venituri", counted("month-in", income, p.account.currency, cash(income))],
+        ["Cheltuieli", counted("month-out", total, p.account.currency, cash(total))],
+        ["Rămâne", cash(income - total)],
+        // project() numără până în ziua dinaintea datei țintă.
+        ["Sold final", cash(C.project(p, C.monthAt(from, 1)).balance)],
+      ].map(([label, value]) => h("div", null, h("dt", null, label), h("dd", null, value))),
+    ),
+    rows.length === 0 ? h("p", null, "Nimic în luna aceasta.") : h("ul", null, rows.map(row)),
+  );
+}
+
+// Spatele cardului: ce urmează de azi până la termen, lună cu lună.
+function untilTarget(p, projection) {
+  const cash = (v) => money(v, p.account.currency, 0);
+  const months = ahead(p, projection.months);
+  const out = (m) => -(m.recurring + m.special + m.expense);
+  const sum = (pick) => months.reduce((total, m) => total + pick(m), 0);
+  return [
+    h(
+      "dl",
+      { class: "month-sums" },
+      [
+        ["Venituri", cash(sum((m) => m.income))],
+        ["Cheltuieli", cash(sum(out))],
+        ["Sold la termen", cash(projection.balance)],
+      ].map(([label, value]) => h("div", null, h("dt", null, label), h("dd", null, value))),
+    ),
+    h(
+      "table",
+      null,
+      h("thead", null, h("tr", null, ["Lună", "Venituri", "Cheltuieli", "Sold final"].map((name) => h("th", { scope: "col" }, name)))),
+      h(
+        "tbody",
+        null,
+        months.map((m, i) => h("tr", null, h("th", { scope: "row" }, h("a", { href: "#/plan?" + m.date.slice(0, 7) }, monthName(m.date.slice(0, 7))), i === 0 && h("small", null, " (de azi)")), [m.income, out(m), m.end].map((v) => h("td", null, cash(v))))),
+      ),
+    ),
+  ];
+}
+
+// Întoarce cardul: se rotește pe muchie, schimbă fața, revine.
+function flipCard(from) {
+  const box = from.closest(".hero");
+  const swap = () => {
+    ui.flipped = !ui.flipped;
+    const [front, back] = box.querySelectorAll(".face");
+    front.hidden = ui.flipped;
+    back.hidden = !ui.flipped;
+    box.classList.remove("turning");
+    (ui.flipped ? back : front).querySelector("button")?.focus({ preventScroll: true });
+  };
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return swap();
+  box.classList.add("turning");
+  setTimeout(swap, 230);
+}
+
+
 function dashboardPage(real) {
   const p = view(real);
   const projection = C.assess(p);
@@ -297,12 +502,13 @@ function dashboardPage(real) {
     warning: projection.exhaustedOn ? "Sold epuizat în plan" : "Marjă redusă",
     deficit: discreet ? "Deficit" : "Deficit față de obiectiv",
   }[projection.status];
-  const metric = (tone, name, label, value, note) =>
-    card("metric", metricIcon(tone, name, 19), h("span", { class: "muted" }, label), h("strong", null, value), h("small", null, note));
+  const metric = (tone, name, label, value, note, extra) =>
+    card("metric", metricIcon(tone, name, 19), h("span", { class: "muted" }, label), h("strong", null, value), h("small", null, note), extra);
   const points = [
     { name: "Start", value: ahead(p, projection.months)[0]?.opening ?? p.account.currentBalance },
     ...ahead(p, projection.months).map((m) => ({ name: C.monthLabel(m.date, "short"), value: m.end })),
   ];
+  const balanceEye = ownEye("balance", "soldul");
   return [
     h(
       "div",
@@ -311,6 +517,7 @@ function dashboardPage(real) {
       linkButton("primary", "#/transactions?new", icon("plus", 18), " Adaugă tranzacție"),
     ),
     empty && h("p", { class: "note" }, "Aplicația este goală. ", h("a", { href: "#/onboarding" }, "Completează datele în 5 pași"), " sau adaugă-le pe rând din meniu."),
+    !empty && notices(real, p, projection),
     h(
       "section",
       { class: "hero-grid", "aria-label": "Buget și obiectiv" },
@@ -318,32 +525,55 @@ function dashboardPage(real) {
         "hero",
         h("div", { class: "hero-decoration" }),
         h("div", { class: "hero-deco-inner" }),
-        h("div", { class: "hero-head" }, h("span", { class: "hero-icon" }, icon("wallet", 21)), h("span", { class: "hero-tag" }, icon("calendar-days", 14), p.ongoing ? " Următoarele 12 luni" : " Până la " + C.fullDate(p.targetDate))),
-        h("div", { class: "hero-label" }, projection.margin < 0 ? "Deficit" : "Poți cheltui"),
-        h("div", { class: "hero-number tabular-nums" }, cash(Math.abs(projection.margin))),
-        h("p", null, p.ongoing
-          ? (discreet
-            ? (projection.margin < 0 ? "Cât lipsește în următoarele 12 luni." : "Poți cheltui acum, pentru următoarele 12 luni.")
-            : (projection.margin < 0 ? "Cât lipsește ca să rămâi peste obiectiv în următoarele 12 luni." : "Poți cheltui acum fără să cobori sub obiectiv în următoarele 12 luni."))
-          : (discreet ? "Marjă estimată la termen." : projection.margin < 0 ? "Suma necesară pentru a atinge obiectivul." : "Marjă estimată la data obiectivului.")),
-        h("a", { href: "#/simulator", class: "hero-link" }, icon("sparkles", 16), " Simulează o cheltuială ", icon("arrow-up-right", 16)),
+        h(
+          "div",
+          { class: "face", hidden: ui.flipped },
+          h("div", { class: "hero-head" }, h("span", { class: "hero-icon" }, icon("wallet", 21)), h("button", { type: "button", class: "hero-tag", "data-key": "flip", onclick: (e) => flipCard(e.currentTarget) }, icon("calendar-days", 14), p.ongoing ? " Următoarele 12 luni" : " Până la " + C.fullDate(p.targetDate), " ", icon("refresh-cw", 13))),
+          h(
+          "div",
+          { class: "hero-body" },
+          h(
+            "div",
+            { class: "hero-main" },
+            h("div", { class: "hero-label" }, projection.margin < 0 ? "Deficit" : "Poți cheltui"),
+            h("div", { class: "hero-number tabular-nums" }, counted("spend", Math.abs(projection.margin), currency, cash(Math.abs(projection.margin)))),
+            h("p", null, projection.margin < 0 ? "Atât îți lipsește. Vezi atenționările de mai sus." : "Banii pe care îi ai, fără plățile apropiate. Veniturile neîncasate nu sunt incluse."),
+            h("a", { href: "#/simulator", class: "hero-link" }, icon("sparkles", 16), " Simulează o cheltuială ", icon("arrow-up-right", 16)),
+          ),
+          thisMonth(p),
+        ),
+        ),
+        h(
+          "div",
+          { class: "face back", hidden: !ui.flipped },
+          h("div", { class: "hero-head" }, h("h2", null, p.ongoing ? "De azi, 12 luni înainte" : "De azi până la " + C.fullDate(p.targetDate)), h("button", { type: "button", class: "hero-tag", "data-key": "flip-back", onclick: (e) => flipCard(e.currentTarget) }, icon("refresh-cw", 13), " Înapoi la luna aceasta")),
+          untilTarget(p, projection),
+        ),
       ),
       h(
         "div",
         { class: "metric-grid" },
         card(
-          discreet ? "metric solo" : "metric",
-          // Iconița este comutatorul; intenționat fără text pe ecran.
-          h("button", { type: "button", class: "quiet", "data-key": "view", "aria-label": "Comută vizualizarea", onclick: toggleView }, metricIcon("purple", "wallet", 19)),
+          "metric",
+          metricIcon("purple", "wallet", 19),
           h("span", { class: "muted" }, "Sold disponibil"),
-          h("strong", null, cash(p.account.currentBalance)),
-          h("small", null, "La " + C.fullDate(p.startDate)),
+          h("strong", null, counted("balance", p.account.currentBalance, currency, balanceEye.cash(p.account.currentBalance, currency))),
+          h("small", null, real.startDate <= C.today() ? "Azi, " + C.fullDate(C.today()) : "La " + C.fullDate(p.startDate)),
+          balanceEye.button,
         ),
-        !discreet && metric("green", "target", "Obiectiv protejat", cash(projection.protectedAmount), p.ongoing ? "Rezervă permanentă" : C.fullDate(p.targetDate)),
+        metric(
+          "green",
+          "target",
+          "Obiectiv protejat",
+          counted("goal", projection.protectedAmount, currency, goalMoney(projection.protectedAmount, currency)),
+          discreet ? "Pus deoparte" : p.ongoing ? "Rezervă permanentă" : C.fullDate(p.targetDate),
+          // A doua apăsare îl scoate din sold și din toate calculele.
+          !masked && h("button", { type: "button", class: "card-eye", "data-key": "view", "aria-label": GOAL_STEPS[goalStep].action, title: GOAL_STEPS[goalStep].action, onclick: toggleView }, icon(GOAL_STEPS[goalStep].icon, 18)),
+        ),
         card(
           "metric metric-wide",
           metricIcon("blue", "chart-no-axes-combined", 20),
-          h("div", null, h("span", { class: "muted" }, p.ongoing ? "Proiecție peste 12 luni" : "Proiecție la termen"), h("strong", null, cash(projection.balance))),
+          h("div", null, h("span", { class: "muted" }, p.ongoing ? "Proiecție peste 12 luni" : "Proiecție la termen"), h("strong", null, counted("projection", projection.balance, currency, cash(projection.balance)))),
           h("span", { class: "status " + projection.status }, icon(projection.status === "deficit" ? "arrow-down-right" : "circle-check", 15), " " + status),
         ),
       ),
@@ -363,7 +593,7 @@ function dashboardPage(real) {
         h(
           "div",
           { class: "section-head" },
-          h("div", null, h("h2", null, "Evoluția soldului"), h("p", null, `${C.fullDate(p.ongoing ? C.today() : p.startDate)} – ${C.fullDate(p.targetDate)}`)),
+          h("div", null, h("h2", null, "Evoluția soldului"), h("p", null, `${C.fullDate(real.startDate <= C.today() ? C.today() : p.startDate)} – ${C.fullDate(p.targetDate)}`)),
           linkButton("outline", "#/plan", "Vezi planul ", icon("arrow-right", 15)),
         ),
         chart(points, currency, projection.protectedAmount),
@@ -420,21 +650,20 @@ function details(p, projection) {
   const sum = (pick) => months.reduce((total, m) => total + pick(m), 0);
   const title = (text, note) => h("div", { class: "section-head" }, h("div", null, h("h2", null, text), h("p", null, note)));
   const row = (label, value, extra) => h("div", { class: extra }, h("dt", null, label), h("dd", null, value));
-  const lowest = p.ongoing ? projection.minimum : projection.balance;
   return [
     h(
       "section",
       { class: "detail-grid" },
       card(
         "detail",
-        title("Cum se calculează", p.ongoing ? "De la soldul de azi la Safe to spend" : "De la soldul de azi la marja de la termen"),
+        title("Cum se calculează", "Din banii de azi rămâne atât"),
         h(
           "dl",
           { class: "sums" },
           row("Sold disponibil", cash(p.account.currentBalance)),
-          row(p.ongoing ? "Schimbare până la cel mai mic sold" : "Intrări minus ieșiri până la termen", cash(lowest - p.account.currentBalance)),
-          row(p.ongoing ? "Cel mai mic sold din perioadă" : "Sold la termen", cash(lowest)),
-          !discreet && row("Obiectiv protejat", cash(-projection.protectedAmount)),
+          row("De plătit până la " + shortDate(projection.dueUntil), cash(-projection.due)),
+          !discreet && row("Obiectiv protejat", goalMoney(-projection.protectedAmount, currency)),
+          projection.margin < projection.inHand && row("Păstrat pentru lunile următoare", cash(projection.margin - projection.inHand)),
           row(projection.margin < 0 ? "Deficit" : "Poți cheltui", cash(Math.abs(projection.margin)), "total"),
         ),
       ),
@@ -480,7 +709,7 @@ function details(p, projection) {
             "tbody",
             null,
             months.map((m) =>
-              h("tr", null, h("th", { scope: "row" }, `${C.monthLabel(m.date)} ${m.date.slice(0, 4)}`), [m.income, out(m), m.end - m.opening, m.end].map((v) => h("td", null, cash(v)))),
+              h("tr", null, h("th", { scope: "row" }, h("a", { href: "#/plan?" + m.date.slice(0, 7), class: "month-link" }, monthName(m.date.slice(0, 7)))), [m.income, out(m), m.end - m.opening, m.end].map((v) => h("td", null, cash(v)))),
             ),
           ),
           h("tfoot", null, h("tr", null, h("th", { scope: "row" }, "Total"), [sum((m) => m.income), sum(out), sum((m) => m.end - m.opening)].map((v) => h("td", null, cash(v))), h("td", null))),
@@ -598,7 +827,33 @@ function itemEditor(section, p, selected) {
     initial.amount = String((selected.amount ?? selected.protectedAmount) / 100);
   }
   const { singular } = SECTIONS[section];
-  return editor({
+  // Planul care ar rezulta din formular; text = de ce nu se poate.
+  const id = selected?.id ?? crypto.randomUUID();
+  const build = (v) => {
+    const amount = C.parseDecimal(v.amount);
+    const next = { ...p };
+    const replace = (list, item) => [...list.filter((i) => i.id !== id), item];
+    if (section === "transactions") {
+      const details = { id, accountId: p.account.id, type: v.type, amount, currency: v.currency, description: v.description, category: v.category, date: v.date, status: v.status };
+      // Suma și moneda neschimbate păstrează cursul din ziua salvării.
+      const previous = p.transactions.find((i) => i.id === id);
+      const entry = previous && previous.amount === amount && previous.currency === v.currency ? { ...previous, ...details } : C.snapshot(p, details);
+      next.transactions = replace(p.transactions, entry);
+    }
+    if (section === "recurring") {
+      if (v.endDate && v.endDate < v.startDate) return "Data de sfârșit trebuie să fie după data de început.";
+      next.recurring = replace(p.recurring, { id, type: v.type, amount, currency: v.currency, name: v.name, frequency: v.frequency, startDate: v.startDate, endDate: v.endDate || undefined, skip: p.recurring.find((i) => i.id === id)?.skip });
+    }
+    if (section === "special-expenses")
+      next.specials = replace(p.specials, { id, name: v.name, amount, currency: v.currency, date: v.date, category: v.category, paid: v.paid === "true" });
+    if (section === "goals") {
+      const targetDate = p.ongoing ? p.targetDate : v.targetDate;
+      if (targetDate <= p.startDate) return "Alege o dată după începutul planului.";
+      next.goals = replace(p.goals, { id, name: v.name, protectedAmount: amount, currency: v.currency, targetDate });
+    }
+    return next;
+  };
+  const box = editor({
     id: "item",
     title: (selected ? "Editează " : "Adaugă ") + singular,
     fields: itemFields(section, p),
@@ -608,34 +863,43 @@ function itemEditor(section, p, selected) {
       render();
     },
     submit: (v) => {
-      const id = selected?.id ?? crypto.randomUUID();
-      const amount = C.parseDecimal(v.amount);
-      const next = { ...p };
-      const replace = (list, item) => [...list.filter((i) => i.id !== id), item];
-      if (section === "transactions") {
-        const details = { id, accountId: p.account.id, type: v.type, amount, currency: v.currency, description: v.description, category: v.category, date: v.date, status: v.status };
-        // Suma și moneda neschimbate păstrează cursul din ziua salvării.
-        const previous = p.transactions.find((i) => i.id === id);
-        const entry = previous && previous.amount === amount && previous.currency === v.currency ? { ...previous, ...details } : C.snapshot(p, details);
-        next.transactions = replace(p.transactions, entry);
-      }
-      if (section === "recurring") {
-        if (v.endDate && v.endDate < v.startDate) return "Data de sfârșit trebuie să fie după data de început.";
-        next.recurring = replace(p.recurring, { id, type: v.type, amount, currency: v.currency, name: v.name, frequency: v.frequency, startDate: v.startDate, endDate: v.endDate || undefined });
-      }
-      if (section === "special-expenses")
-        next.specials = replace(p.specials, { id, name: v.name, amount, currency: v.currency, date: v.date, category: v.category, paid: v.paid === "true" });
-      if (section === "goals") {
-        const targetDate = p.ongoing ? p.targetDate : v.targetDate;
-        if (targetDate <= p.startDate) return "Alege o dată după începutul planului.";
-        next.goals = replace(p.goals, { id, name: v.name, protectedAmount: amount, currency: v.currency, targetDate });
-      }
+      const next = build(v);
+      if (typeof next === "string") return next;
       save(next);
       ui.editing = null;
       render();
       focusLabel("Editează " + (v.name || v.description));
     },
   });
+  // Avertisment cât scrii, înainte de salvare; nu blochează nimic.
+  const hint = h("p", { class: "expense-hint", role: "status", hidden: true });
+  box.addEventListener("input", () => {
+    const form = box.querySelector("form");
+    const v = Object.fromEntries(itemFields(section, p).map((f) => [f.name, form.elements[f.name].value.trim()]));
+    let message = "";
+    let tone = "good";
+    try {
+      const next = build({ ...v, name: v.name || "-", description: v.description || "-" });
+      if (typeof next !== "string" && C.validDecimal(v.amount)) {
+        const cash = (n) => money(n, p.account.currency, 0);
+        const before = C.assess(view(p)).margin;
+        const after = C.assess(view(next)).margin;
+        if (after < 0) [tone, message] = ["bad", `Atenție: cu asta îți lipsesc ${cash(-after)}. Gândește-te dacă poate fi amânată sau micșorată.`];
+        else if (before - after > before / 2) [tone, message] = ["warn", `Îți ia peste jumătate din cât poți cheltui. Rămân ${cash(after)}.`];
+        else if (after < before) message = `După asta mai poți cheltui ${cash(after)}.`;
+      }
+    } catch {
+      // formular necompletat încă
+    }
+    // Soldul scris în Setări cuprinde deja ce a fost "Efectuată" până în ziua aceea.
+    if (section === "transactions" && v.status === "actual" && v.date && v.date <= p.startDate)
+      [tone, message] = ["warn", `„Efectuată” până pe ${C.fullDate(p.startDate)} se consideră deja în sold. Ca să se adune sau să se scadă, alege „Planificată”.`];
+    hint.className = "expense-hint " + tone;
+    hint.textContent = message;
+    hint.hidden = !message;
+  });
+  box.append(hint);
+  return box;
 }
 
 const focusLabel = (label) =>
@@ -789,14 +1053,53 @@ const ahead = (p, months) =>
   p.ongoing ? months.filter((m) => m.date.slice(0, 7) >= C.today().slice(0, 7)) : months;
 
 // ---------- Plan lunar ----------
+const monthName = (month) => `${C.monthLabel(month + "-01")} ${month.slice(0, 4)}`;
+const SECTION_NAMES = { transactions: "Tranzacție", recurring: "Lunar / repetat", "special-expenses": "Specială" };
+function monthPanel(p, month) {
+  const rows = C.monthEntries(p, month);
+  const only = (row) => {
+    try {
+      const id = crypto.randomUUID();
+      save(C.detach(p, row.id, row.date, id));
+      location.hash = "#/transactions?edit=" + id;
+    } catch (error) {
+      showError(error.message);
+    }
+  };
+  return card(
+    "month-panel",
+    h("div", { class: "section-head" }, h("div", null, h("h2", null, "Tot ce e în " + monthName(month)), h("p", null, "„Editează” schimbă rândul peste tot; „Doar luna aceasta” schimbă numai apariția de aici.")), linkButton("outline", "#/plan", "Închide")),
+    rows.length === 0 && h("p", { class: "muted" }, "Nimic în luna aceasta."),
+    h(
+      "ul",
+      null,
+      rows.map((row) =>
+        h(
+          "li",
+          null,
+          h("small", null, shortDate(row.date)),
+          h("span", null, h("b", null, row.name), h("small", null, SECTION_NAMES[row.section])),
+          h("strong", null, (row.type === "income" ? "+" : "−") + money(row.amount, p.account.currency, 0)),
+          h(
+            "div",
+            { class: "row-actions" },
+            linkButton("outline", `#/${row.section}?edit=${encodeURIComponent(row.id)}`, "Editează"),
+            row.section === "recurring" && button("outline", { "aria-label": `Schimbă doar ${row.name} din ${shortDate(row.date)}`, onclick: () => only(row) }, "Doar luna aceasta"),
+          ),
+        ),
+      ),
+    ),
+  );
+}
 function planPage(real) {
   const p = view(real);
   const { months } = C.assess(p);
   const cash = (v) => money(v, p.account.currency);
   const line = (label, value, extra) => h("div", { class: extra }, h("dt", null, label), h("dd", null, cash(value)));
   return [
-    heading("Plan lunar", p.ongoing ? "Următoarele 12 luni." : `De la ${C.fullDate(p.startDate)} până la ${C.fullDate(p.targetDate)}.`),
-    h("div", { class: "quick-links" }, [["recurring", "Recurente"], ["special-expenses", "Cheltuieli speciale"], ["goals", "Obiective"]].filter(([page]) => !(discreet && page === "goals")).map(([page, label]) => linkButton("outline", "#/" + page, label, icon("chevron-right", 16)))),
+    heading("Plan lunar", p.ongoing ? "Următoarele 12 luni." : `De la ${C.fullDate(real.startDate <= C.today() ? C.today() : p.startDate)} până la ${C.fullDate(p.targetDate)}.`),
+    ui.month && monthPanel(real, ui.month),
+    h("div", { class: "quick-links" }, linkButton("outline", "#/settings", "Editează planul (sold, perioadă)", icon("chevron-right", 16)), [["recurring", "Recurente"], ["special-expenses", "Cheltuieli speciale"], ["goals", "Obiective"]].filter(([page]) => !(discreet && page === "goals")).map(([page, label]) => linkButton("outline", "#/" + page, label, icon("chevron-right", 16)))),
     h(
       "section",
       { class: "month-grid" },
@@ -815,6 +1118,7 @@ function planPage(real) {
             line("Sold final", m.end, "month-total"),
           ),
           m.highlights.map((name) => h("div", { class: "highlight" }, name)),
+          linkButton("outline", "#/plan?" + m.date.slice(0, 7), "Vezi și editează"),
         ),
       ),
     ),
@@ -825,7 +1129,7 @@ function planPage(real) {
 function simulatorPage(p) {
   const projection = C.assess(view(p));
   const cash = (n) => money(n, p.account.currency, 0);
-  const first = p.ongoing && C.today() > p.startDate ? C.today() : p.startDate;
+  const first = C.today() > p.startDate ? C.today() : p.startDate;
   const dates = ahead(p, projection.months).map((m) => [m.date < first ? first : m.date, `${C.monthLabel(m.date)} ${m.date.slice(0, 4)}`]);
   const scenario = (v, id = "preview") => {
     const amount = C.parseDecimal(v.amount);
@@ -1039,7 +1343,7 @@ function settingsPage(p) {
           const ongoing = v.mode === "ongoing";
           const amount = C.parseDecimal(v.amount);
           // Un sold nou este valabil de azi, nu de la data veche.
-          const startDate = ongoing && amount !== p.account.currentBalance && v.startDate === p.startDate ? C.today() : v.startDate;
+          const startDate = amount !== p.account.currentBalance && v.startDate === p.startDate && v.startDate < C.today() ? C.today() : v.startDate;
           const targetDate = ongoing ? C.roll({ ongoing }).targetDate : v.targetDate;
           if (!targetDate || startDate >= targetDate) return "Data țintă trebuie să fie după începutul planului.";
           if (!ongoing && targetDate.slice(0, 4) > String(Number(startDate.slice(0, 4)) + 10)) return "Perioada planului poate acoperi cel mult aproximativ 10 ani.";
@@ -1068,20 +1372,6 @@ function settingsPage(p) {
           notify("Salvat.");
         },
       }),
-      editor({
-        id: "category",
-        title: "Categorie proprie",
-        fields: [{ name: "category", label: "Denumire" }],
-        initial: { category: "" },
-        label: "Adaugă categorie",
-        submit: (v) => {
-          if (p.categories.some((c) => c.toLocaleLowerCase("ro") === v.category.toLocaleLowerCase("ro"))) return "Categoria există deja.";
-          save({ ...p, categories: [...p.categories, v.category] });
-          render();
-          notify("Categorie adăugată.");
-        },
-      }),
-      card("editor", h("h2", null, "Categorii disponibile"), h("div", { class: "tags" }, p.categories.map((c) => h("span", null, c)))),
       backupCard(),
     ),
     h("p", { class: "muted" }, "Home - CashFlow · versiunea " + VERSION),
@@ -1327,7 +1617,9 @@ function render({ keep = false } = {}) {
     }
   }
   document.getElementById("main").classList.toggle("enter", !keep && path !== shownPath);
+  if (!keep && path !== shownPath) shownValues.clear();
   shownPath = path;
+  animateNumbers();
   if (focused) app.querySelector(`[data-key="${focused}"]`)?.focus({ preventScroll: true });
   if (keep) window.scrollTo(0, scroll);
   document.title = (NAV.find(([key]) => key === path)?.[1] ?? TITLES[path]) + " · Home - CashFlow";
@@ -1356,6 +1648,11 @@ function navigate() {
     ui.editing = "new";
     history.replaceState(null, "", "#/" + path);
   }
+  if (path === "plan" && /^\d{4}-\d{2}$/.test(query)) ui.month = query;
+  if (query.startsWith("edit=") && SECTIONS[path]) {
+    ui.editing = decodeURIComponent(query.slice(5));
+    history.replaceState(null, "", "#/" + path);
+  }
   render();
   if (query === "fx") document.getElementById("curs-valutar")?.scrollIntoView();
   else window.scrollTo(0, 0);
@@ -1372,6 +1669,17 @@ addEventListener("storage", (event) => {
   render();
   notify("Planul a fost actualizat din altă fereastră.");
 });
+// Fundal viu: cercuri concentrice ca în cardul mare, în spatele tuturor ecranelor; doar decor.
+document.body.prepend(h("div", { class: "wallpaper", "aria-hidden": "true" }, [1, 2, 3, 4, 5].map(() => h("span"))));
+let renderedDay = C.today();
+const newDay = () => {
+  if (C.today() === renderedDay || !plan) return;
+  renderedDay = C.today();
+  plan = mergedPlan();
+  render({ keep: true });
+};
+setInterval(newDay, 60000);
+addEventListener("focus", newDay);
 let resizeTimer;
 addEventListener("resize", () => {
   clearTimeout(resizeTimer);
