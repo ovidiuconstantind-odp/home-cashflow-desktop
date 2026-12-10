@@ -221,7 +221,30 @@
           86400000,
       ),
     );
-    return { balance, months, exhaustedOn, minimum, runwayDays };
+    return { balance, months, exhaustedOn, minimum, runwayDays, movements };
+  }
+  // Mișcările dintre două zile (a doua exclusă), cu totaluri și cele mai mari cheltuieli.
+  function between(movements, from, to) {
+    const list = movements
+      .filter((m) => m.date >= from && m.date < to)
+      .sort((a, b) => a.date.localeCompare(b.date));
+    let income = 0;
+    let out = 0;
+    const names = new Map();
+    for (const m of list) {
+      if (m.amount >= 0) income = add(income, m.amount);
+      else {
+        out = add(out, -m.amount);
+        names.set(m.name, add(names.get(m.name) ?? 0, -m.amount));
+      }
+    }
+    const top = [...names].map(([name, total]) => ({ name, total })).sort((a, b) => b.total - a.total);
+    return { list, income, out, top };
+  }
+  // Doar pentru afișare, nu se salvează: planul fără banii protejați de obiective.
+  function withoutProtected(plan) {
+    const kept = assess(plan).protectedAmount;
+    return { ...plan, account: { ...plan.account, currentBalance: plan.account.currentBalance - kept }, goals: [] };
   }
   function assess(plan) {
     const projection = project(plan);
@@ -525,6 +548,7 @@
     snapshot,
     project,
     assess,
+    between, withoutProtected,
     withScenario,
     validBook,
     normalizeBnr,

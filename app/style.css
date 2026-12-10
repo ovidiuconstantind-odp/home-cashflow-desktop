@@ -977,3 +977,63 @@ button.button, a.button { font-family: inherit; }
 .file-field { display: flex; flex-direction: column; gap: 5px; font-size: 12px; font-weight: 640; margin-top: 12px; }
 .notice-bar { border-radius: 9px; padding: 8px 10px; margin-bottom: 14px; background: var(--amber-bg); color: var(--amber); }
 @media (forced-colors: active) { .nav-link.current, .button { border: 1px solid; } }
+/* detalii pe Acasă */
+.detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 16px; margin-top: 16px; }
+.detail { padding: 22px; min-width: 0; }
+.sums { margin: 0; }
+.sums > div { display: flex; justify-content: space-between; gap: 12px; padding: 9px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+.sums dt { min-width: 0; overflow-wrap: anywhere; }
+.sums dd { margin: 0; font-weight: 700; white-space: nowrap; }
+.sums .total { font-size: 15px; font-weight: 700; border-bottom: 0; }
+.sums .in dd { color: #1f8a68; }
+:root[data-theme="dark"] .sums .in dd { color: #4fd1a8; }
+.share { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; margin-bottom: 12px; font-size: 13px; }
+.share span { overflow-wrap: anywhere; }
+.share progress { width: 100%; height: 6px; align-self: center; accent-color: #6552ec; }
+.share small { text-align: right; }
+.month-table { margin-top: 16px; }
+.table-scroll { overflow-x: auto; }
+.month-table table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.month-table th, .month-table td { padding: 9px 8px; border-bottom: 1px solid var(--line); text-align: right; white-space: nowrap; }
+.month-table th:first-child { text-align: left; }
+.month-table tfoot th, .month-table tfoot td { font-weight: 700; border-bottom: 0; }
+/* sume ascunse: câmpurile se văd doar cât scrii în ele */
+.private input[inputmode="decimal"]:not(:focus) { -webkit-text-security: disc; }
+
+/* tranzacții: adăugare rapidă și ce urmează */
+.quick-add, .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.quick-add { margin-bottom: 14px; }
+.upcoming { margin-bottom: 18px; }
+.upcoming .chips { margin: 10px 0; }
+.upcoming h3 { margin: 16px 0 2px; font-size: 13px; text-transform: capitalize; }
+.kind { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: var(--bg); white-space: nowrap; }
+.list-title { margin: 0 0 10px; font-size: 17px; }
+.empty .button { margin-top: 12px; }
+.amounts-button span { display: none; }
+@media (min-width: 720px) { .amounts-button span { display: inline; } }
+
+/* mișcare discretă; oprită dacă sistemul cere mai puține animații */
+@media (prefers-reduced-motion: no-preference) {
+  .enter > * { animation: rise 0.35s ease backwards; }
+  .enter > :nth-child(2) { animation-delay: 0.05s; }
+  .enter > :nth-child(3) { animation-delay: 0.1s; }
+  .enter > :nth-child(4) { animation-delay: 0.15s; }
+  .enter > :nth-child(n + 5) { animation-delay: 0.2s; }
+  .enter .chart .line { stroke-dasharray: 1; animation: draw 1s ease backwards; }
+  .metric, .month-card, .detail { transition: transform 0.18s ease; }
+  .metric:hover, .month-card:hover { transform: translateY(-3px); }
+  .button { transition: transform 0.12s ease; }
+  .button:active { transform: scale(0.96); }
+}
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+@keyframes draw { from { stroke-dashoffset: 1; } }
+
+.sidebar nav .profile { margin-bottom: 4px; }
+.share progress { appearance: none; border: 0; border-radius: 6px; overflow: hidden; background: var(--bg); }
+.share progress::-webkit-progress-bar { background: var(--bg); }
+.share progress::-webkit-progress-value { background: #6552ec; }
+
+/* vizualizare discretă */
+.quiet { border: 0; padding: 0; background: none; cursor: default; justify-self: start; align-self: flex-start; width: max-content; border-radius: 11px; }
+.metric-grid > .metric.solo { grid-column: 1 / -1; }
+.discreet [data-form="account"] input[name="amount"]:not(:focus) { -webkit-text-security: disc; }
