@@ -471,21 +471,73 @@ function untilTarget(p, projection) {
 }
 
 // Întoarce cardul: se rotește pe muchie, schimbă fața, revine.
-function flipCard(from) {
-  const box = from.closest(".hero");
+function flipCard(from, key = "flipped") {
+  const box = from.closest(".flip");
   const swap = () => {
-    ui.flipped = !ui.flipped;
+    ui[key] = !ui[key];
     const [front, back] = box.querySelectorAll(".face");
-    front.hidden = ui.flipped;
-    back.hidden = !ui.flipped;
+    front.hidden = ui[key];
+    back.hidden = !ui[key];
     box.classList.remove("turning");
-    (ui.flipped ? back : front).querySelector("button")?.focus({ preventScroll: true });
+    const side = ui[key] ? back : front;
+    (side.matches("button") ? side : side.querySelector("button"))?.focus({ preventScroll: true });
   };
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return swap();
   box.classList.add("turning");
   setTimeout(swap, 230);
 }
 
+
+// Sfaturi scurte, fără internet; ziua alege primul, apăsarea îl dă pe următorul.
+const TIPS = [
+  "Înainte de o cumpărătură mare, mai așteaptă o zi. Dacă tot o vrei, e mai probabil să-ți trebuiască.",
+  "Fă lista înainte de cumpărături și nu merge flămând la magazin.",
+  "Verifică abonamentele: pe care nu l-ai mai folosit de o lună?",
+  "Pune deoparte întâi, apoi cheltuiește din ce rămâne.",
+  "Notează cheltuiala pe loc. Mărunțișurile se uită cel mai ușor.",
+  "O plimbare de 20 de minute nu costă nimic și limpezește mintea.",
+  "Bea un pahar cu apă. Serios, acum.",
+  "Gătește de două ori mai mult și pune o porție la congelator.",
+  "Sună un om drag. Cinci minute ajung.",
+  "Strânge pentru cadouri din timp, câte puțin în fiecare lună.",
+  "Compară prețul pe kilogram, nu prețul de pe ambalaj.",
+  "Fă o copie de siguranță a planului din Setări, din când în când.",
+];
+// Numărul stă în afara paginii, ca redesenarea să nu întoarcă sfatul la început.
+let tipAt = Math.floor(Date.parse(C.today()) / 864e5);
+function nextTip() {
+  const text = document.querySelector(".tip-text");
+  if (!text) return;
+  text.textContent = TIPS[++tipAt % TIPS.length];
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) text.animate([{ opacity: 0 }, { opacity: 1 }], 600);
+}
+setInterval(nextTip, 60_000);
+function tipCard() {
+  return card(
+    "metric tip",
+    h("button", { type: "button", class: "face", title: "Apasă pentru alt sfat", onclick: nextTip }, h("strong", null, icon("sparkles", 16), " Sfatul zilei"), h("span", { class: "tip-text" }, TIPS[tipAt % TIPS.length]), h("span", { class: "tell-hint" }, icon("refresh-cw", 13), " Alt sfat")),
+  );
+}
+
+// Câteva lucruri despre lunile care urmează.
+function facts(p, projection) {
+  const months = ahead(p, projection.months);
+  if (!months.length) return ["Adaugă venituri și cheltuieli ca să am ce să îți povestesc."];
+  const cash = (v) => money(Math.abs(v), p.account.currency, 0);
+  const name = (m) => monthName(m.date.slice(0, 7)).toLowerCase();
+  const out = (m) => -(m.recurring + m.special + m.expense);
+  const pick = (better) => months.reduce((a, b) => (better(b, a) ? b : a));
+  const dear = pick((a, b) => out(a) > out(b));
+  const low = pick((a, b) => a.end < b.end);
+  const spent = months.reduce((sum, m) => sum + out(m), 0);
+  const change = projection.balance - p.account.currentBalance;
+  return [
+    change < 0 ? `Până la termen soldul scade cu ${cash(change)}.` : `Până la termen soldul crește cu ${cash(change)}.`,
+    out(dear) > 0 && `Cea mai scumpă lună: ${name(dear)}, cu cheltuieli de ${cash(out(dear))}.`,
+    low.end < 0 ? `În ${name(low)} îți lipsesc ${cash(low.end)}.` : `Cel mai puțin ai la final de ${name(low)}: ${cash(low.end)}.`,
+    spent > 0 && `În medie cheltui ${cash(spent / months.length)} pe lună.`,
+  ].filter(Boolean);
+}
 
 function dashboardPage(real) {
   const p = view(real);
@@ -522,7 +574,7 @@ function dashboardPage(real) {
       "section",
       { class: "hero-grid", "aria-label": "Buget și obiectiv" },
       card(
-        "hero",
+        "hero flip",
         h("div", { class: "hero-decoration" }),
         h("div", { class: "hero-deco-inner" }),
         h(
@@ -571,11 +623,23 @@ function dashboardPage(real) {
           !masked && h("button", { type: "button", class: "card-eye", "data-key": "view", "aria-label": GOAL_STEPS[goalStep].action, title: GOAL_STEPS[goalStep].action, onclick: toggleView }, icon(GOAL_STEPS[goalStep].icon, 18)),
         ),
         card(
-          "metric metric-wide",
-          metricIcon("blue", "chart-no-axes-combined", 20),
-          h("div", null, h("span", { class: "muted" }, p.ongoing ? "Proiecție peste 12 luni" : "Proiecție la termen"), h("strong", null, counted("projection", projection.balance, currency, cash(projection.balance)))),
-          h("span", { class: "status " + projection.status }, icon(projection.status === "deficit" ? "arrow-down-right" : "circle-check", 15), " " + status),
+          "flip metric tell",
+          h(
+            "button",
+            { type: "button", class: "face front", hidden: ui.told, "data-key": "tell", title: "Apasă și îți spun mai multe", onclick: (e) => flipCard(e.currentTarget, "told") },
+            metricIcon("blue", "chart-no-axes-combined", 20),
+            h("span", null, h("span", { class: "muted" }, p.ongoing ? "Proiecție peste 12 luni" : "Proiecție la termen"), h("strong", null, counted("projection", projection.balance, currency, cash(projection.balance)))),
+            h("span", { class: "status " + projection.status }, icon(projection.status === "deficit" ? "arrow-down-right" : "circle-check", 15), " " + status),
+            h("span", { class: "tell-hint" }, icon("refresh-cw", 13), " Apasă pentru detalii"),
+          ),
+          h(
+            "button",
+            { type: "button", class: "face told", hidden: !ui.told, "data-key": "tell-back", title: "Înapoi la proiecție", onclick: (e) => flipCard(e.currentTarget, "told") },
+            h("strong", null, icon("sparkles", 16), " Știai că?"),
+            facts(p, projection).map((line) => h("span", null, line)),
+          ),
         ),
+        tipCard(),
       ),
     ),
     !empty && projection.exhaustedOn &&

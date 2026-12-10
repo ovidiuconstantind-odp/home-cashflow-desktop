@@ -1153,8 +1153,8 @@ body::after { background: radial-gradient(circle at 72% 22%, #ff8fb83b, transpar
 @media print { .wallpaper { display: none; } }
 
 /* cardul mare cu două fețe */
-.hero { transition: transform 0.22s ease; }
-.hero.turning { transform: perspective(1100px) rotateY(90deg); }
+.flip { transition: transform 0.22s ease; }
+.flip.turning { transform: perspective(1100px) rotateY(90deg); }
 button.hero-tag { cursor: pointer; color: inherit; font-family: inherit; }
 button.hero-tag:hover { background: #f8f6ff35; }
 .hero .month-sums { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 8px; margin: 8px 0 10px; }
@@ -1176,3 +1176,11 @@ button.hero-tag:hover { background: #f8f6ff35; }
 .face.back { overflow-x: auto; }
 .face.back th small { display: block; font-weight: 400; color: #cfc4ff; }
 @media (max-width: 520px) { .face.back table { font-size: 11px; } .face.back th, .face.back td { padding: 7px 2px; } .face.back thead th { font-size: 10px; } }
+
+/* cardul de proiecție se întoarce; lângă el, sfatul zilei */
+.card.metric.flip, .card.metric.tip { display: grid; padding: 0; }
+.metric .face { display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 8px; width: 100%; height: 100%; border: 0; margin: 0; padding: 18px; background: none; color: inherit; font: inherit; font-size: 13px; text-align: left; cursor: pointer; border-radius: inherit; }
+.metric .face[hidden] { display: none; }
+.metric .front strong { display: block; font-size: 26px; }
+.metric .told strong, .metric.tip strong { display: flex; align-items: center; gap: 6px; font-size: 15px; }
+.tell-hint { display: flex; align-items: center; gap: 5px; align-self: flex-end; font-size: 11px; color: var(--muted); }
