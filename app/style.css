@@ -1216,3 +1216,44 @@ button.hero-tag:hover { background: #f8f6ff35; }
 .over-alert { margin: 0 0 14px; padding: 10px 14px; border-radius: 10px; background: #d9485f; color: #fff; font-size: 13px; font-weight: 700; }
 .month-balance li.over > span b { color: #ff8da0; }
 
+
+.month-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin: 14px 0 6px; }
+.month-stats div { background: rgba(255, 255, 255, 0.12); border-radius: 12px; padding: 10px 12px; display: grid; gap: 2px; }
+.month-stats small { opacity: 0.8; font-size: 12px; }
+.month-stats b { font-size: 18px; }
+.month-note { display: flex; align-items: center; gap: 8px; width: 100%; margin: 10px 0 4px; padding: 10px 12px; border: 0; border-radius: 12px; background: rgba(255, 255, 255, 0.08); color: inherit; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.month-note:hover, .month-note:focus-visible { background: rgba(255, 255, 255, 0.16); }
+.month-note-text { flex: 1; }
+@media (max-width: 520px) { .month-stats { grid-template-columns: 1fr; } }
+
+.month-balance.flip { padding: 0; }
+.month-balance .face { padding: 22px; }
+.month-balance .face[hidden] { display: none; }
+.month-balance .section-head { align-items: flex-start; gap: 12px; }
+.month-facts { list-style: none; margin: 10px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.month-facts li { background: rgba(255, 255, 255, 0.1); border-radius: 999px; padding: 6px 12px; font-size: 13px; }
+.month-facts li.over { background: #d9485f; color: #fff; }
+.month-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; margin-top: 8px; }
+.month-lists h3 { font-size: 13px; margin: 0 0 6px; color: #cfc4ff; }
+.month-lists ol { list-style: none; margin: 0; padding: 0; }
+.month-lists li { display: grid; grid-template-columns: 52px 1fr auto; gap: 8px; padding: 6px 0; border-bottom: 1px solid #efeaff24; font-size: 13px; }
+.hero-note { display: flex; align-items: center; gap: 8px; width: 100%; margin-top: 14px; padding: 10px 14px; border: 0; border-radius: 12px; background: rgba(255, 255, 255, 0.1); color: inherit; font: inherit; font-size: 13px; text-align: left; cursor: pointer; position: relative; z-index: 1; }
+.hero-note:hover, .hero-note:focus-visible { background: rgba(255, 255, 255, 0.18); }
+.hero-note-text { flex: 1; }
+
+.hero-note { cursor: pointer; }
+.hero-note-nav { display: flex; align-items: center; gap: 6px; }
+.hero-note-nav button { width: 28px; height: 28px; border: 0; border-radius: 8px; background: rgba(255, 255, 255, 0.14); color: inherit; font: inherit; font-size: 18px; line-height: 1; cursor: pointer; }
+.hero-note-nav button:hover, .hero-note-nav button:focus-visible { background: rgba(255, 255, 255, 0.28); }
+.hero-note-count { opacity: 0.8; min-width: 34px; text-align: center; }
+
+.hero-note { display: block; padding: 14px 16px; background: rgba(255, 255, 255, 0.1); }
+.hero-note-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.hero-note-title { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; color: #d9d0ff; }
+.hero-note p.hero-note-text { margin: 8px 0 0; font-size: 17px; font-weight: 600; line-height: 1.35; color: #fff; }
+.hero-note-count { color: #fff; opacity: 0.9; font-size: 12px; font-weight: 600; min-width: 44px; text-align: center; }
+.hero-note-nav button { width: 30px; height: 30px; border-radius: 50%; }
+
+.month-left { margin: 16px 0 6px; }
+.month-left .hero-number { font-size: 46px; line-height: 1.05; margin: 2px 0 4px; }
+.month-left small { display: block; color: #d9d0ff; font-size: 12px; }
