@@ -1379,6 +1379,9 @@ function fxPanel(p) {
 
 // ---------- copie de siguranță ----------
 function download(name, text) {
+  // În aplicația instalată fișierul se salvează prin fereastra "Salvează ca" a Windows.
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (invoke) return invoke("save_backup", { name, text }).then((saved) => saved && toast("good", "Copia a fost salvată."), (error) => showError(String(error)));
   const url = URL.createObjectURL(new Blob([text], { type: "application/json" }));
   h("a", { href: url, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
