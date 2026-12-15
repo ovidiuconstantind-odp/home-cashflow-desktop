@@ -140,7 +140,7 @@ function toast(tone, text) {
   document.body.append(box);
   toastTimer = setTimeout(() => box.remove(), tone === "bad" ? 12000 : 7000);
 }
-const MONEY_PARTS = ["account", "startDate", "targetDate", "ongoing", "transactions", "recurring", "specials", "goals"];
+const MONEY_PARTS = ["account", "startDate", "targetDate", "ongoing", "transactions", "recurring", "specials", "goals", "closed"];
 function react(before, after) {
   if (!before || MONEY_PARTS.every((key) => JSON.stringify(before[key]) === JSON.stringify(after[key]))) return;
   try {
@@ -149,7 +149,11 @@ function react(before, after) {
     const cash = (v) => money(v, after.account.currency, 0);
     const parts = [was.margin === now.margin ? `Salvat. Poți cheltui tot ${cash(now.margin)}.` : `Poți cheltui: ${cash(was.margin)} → ${cash(now.margin)}.`];
     let tone = "good";
-    if (now.margin < 0) [tone, parts[1]] = ["bad", `Atenție: îți lipsesc ${cash(-now.margin)}.`];
+    const overs = (plan) => [...new Set([C.today().slice(0, 7), ...plan.transactions.map((t) => t.date.slice(0, 7))])].flatMap((month) => C.categoryBalance(plan, month).filter((r) => r.left < 0).map((r) => ({ ...r, key: month + "|" + r.category })));
+    const wasOver = overs(before).map((r) => r.key);
+    const newlyOver = overs(after).find((r) => !wasOver.includes(r.key));
+    if (newlyOver) [tone, parts[1]] = ["bad", `Atenție: ai depășit bugetul previzionat la ${newlyOver.category} cu ${cash(-newlyOver.left)}.`];
+    else if (now.margin < 0) [tone, parts[1]] = ["bad", `Atenție: îți lipsesc ${cash(-now.margin)}.`];
     else if (now.exhaustedOn) [tone, parts[1]] = ["bad", `Atenție: pe ${C.fullDate(now.exhaustedOn)} rămâi fără bani.`];
     else if (now.margin < now.due) [tone, parts[1]] = ["warn", "Ai grijă, rezerva e mică."];
     else if (now.margin < was.margin / 2) [tone, parts[1]] = ["warn", "Ai grijă, ai rămas cu mai puțin de jumătate."];
@@ -393,6 +397,7 @@ function notices(real, p, projection) {
     const note = waiting === 0 ? "" : waiting >= month.income ? ", încă neprimiți" : `, din care mai avem de primit ${cash(waiting)}`;
     tell("info", `Luna aceasta încasăm ${cash(month.income)}${note}.`, h("a", { href: "#/plan?" + today.slice(0, 7), class: "month-link" }, "Vezi rândurile"));
   }
+  for (const r of C.categoryBalance(p, today.slice(0, 7))) if (r.left < 0) tell("bad", `Ai depășit bugetul previzionat la ${r.category} cu ${cash(-r.left)}: cheltuială peste ce ți-ai propus.`);
   const days = (date) => Math.round((Date.parse(date) - Date.parse(today)) / 86400000);
   if (projection.margin >= 0 && projection.margin < projection.due) tell("warn", `Rezerva e mică: după plățile apropiate îți rămân doar ${cash(projection.margin)}.`);
   const big = p.specials.filter((s) => !s.paid && days(s.date) > 7 && days(s.date) <= 60).sort((a, b) => a.date.localeCompare(b.date))[0];
@@ -401,6 +406,55 @@ function notices(real, p, projection) {
   if (!list.some(([tone]) => tone !== "info")) tell("good", "Totul e în regulă. N-ai plăți în următoarele 7 zile.");
   const worst = ["bad", "warn", "good"].find((tone) => list.some(([t]) => t === tone)) ?? "good";
   return card("assistant " + worst, h("h2", null, "Ce trebuie să știi"), h("ul", null, list.map(([tone, text, link]) => h("li", { class: tone }, text, link && " ", link))));
+}
+// Plan față de realizat, pe categoriile care au o recurență. Pe pagina lunii arată și rândurile.
+function monthBalance(p, month = C.today().slice(0, 7), detailed = false, real = p) {
+  const rows = C.categoryBalance(p, month);
+  if (!rows.length) return null;
+  const cash = (v) => money(Math.abs(v), p.account.currency, 0);
+  const word = (r) => (r.left < 0 ? "Peste buget cu " + cash(r.left) : r.closed ? (r.left === 0 ? "Încheiat" : "Ai economisit " + cash(r.left)) : "Mai ai " + cash(r.left));
+  // Se salvează planul real, nu cel văzut la zi.
+  const toggle = (r) => {
+    const key = month + "|" + r.category;
+    const now = real.closed ?? [];
+    try {
+      save({ ...real, closed: now.includes(key) ? now.filter((k) => k !== key) : [...now, key] });
+      render();
+    } catch (error) {
+      showError(error.message);
+    }
+  };
+  const saved = rows.filter((r) => r.closed && r.left > 0).reduce((sum, r) => sum + r.left, 0);
+  const open = rows.filter((r) => !r.closed && r.left > 0).reduce((sum, r) => sum + r.left, 0);
+  const over = rows.filter((r) => r.left < 0).reduce((sum, r) => sum - r.left, 0);
+  const box = card(
+    "month-balance",
+    over > 0 && h("p", { class: "over-alert", role: "alert" }, "⚠ Ai depășit bugetul previzionat: " + rows.filter((r) => r.left < 0).map((r) => r.category + " cu " + cash(r.left)).join(", ") + ". E o cheltuială peste ce ți-ai propus."),
+    h("div", { class: "section-head" }, h("div", null, h("h2", null, "Balanța lunii: plan față de realizat"), h("p", null, "Ce ai planificat în recurente, față de ce ai cheltuit în aceeași categorie (" + monthName(month) + ")."))),
+    h(
+      "ul",
+      null,
+      rows.map((r) =>
+        h(
+          "li",
+          { class: r.left < 0 ? "over" : r.closed ? "saved" : null },
+          h("span", null, h("b", null, r.category), h("small", null, `${cash(r.spent)} din ${cash(r.planned)}`)),
+          h("progress", { max: String(r.planned), value: String(Math.min(r.spent, r.planned)), "aria-label": r.category }),
+          h("div", { class: "verdict" }, h("strong", null, word(r)), h("button", { type: "button", class: "close-month", "aria-label": (r.closed ? "Redeschide " : "Încheie ") + r.category + " în " + monthName(month), onclick: () => toggle(r) }, r.closed ? "✓ Încheiat · redeschide" : "Am încheiat luna")),
+          detailed && h("ol", null, r.items.map((i) => h("li", { class: i.plan ? "plan" : null }, h("small", null, shortDate(i.date)), h("span", null, (i.plan ? "Plan: " : "") + i.name), h("b", null, cash(i.amount))))),
+        ),
+      ),
+    ),
+    h(
+      "p",
+      { class: "month-balance-total" },
+      saved > 0 && h("span", null, h("b", null, "Economisit: "), cash(saved)),
+      open > 0 && h("span", null, h("b", null, "Mai ai din plan: "), cash(open)),
+      over > 0 && h("span", null, h("b", null, "Depășit: "), cash(over)),
+      detailed ? null : h("a", { href: "#/plan?" + month, class: "card-link" }, "Vezi detaliile lunii ", icon("arrow-right", 14)),
+    ),
+  );
+  return box;
 }
 // Fața cardului: luna în care suntem, cu fiecare venit și cheltuială.
 function thisMonth(p) {
@@ -649,6 +703,7 @@ function dashboardPage(real) {
         `Soldul ajunge la zero sau sub zero pe ${C.fullDate(projection.exhaustedOn)}.` +
           (projection.liquidityShortfall > 0 ? ` Cel mai mare deficit de lichiditate este de ${cash(projection.liquidityShortfall)}.` : ""),
       ),
+    !empty && monthBalance(p, undefined, false, real),
     h(
       "section",
       { class: "details-grid" },
@@ -865,7 +920,7 @@ function itemFields(section, p) {
   if (section === "transactions")
     return [typeField, amountField, currencyField(), category, { name: "description", label: "Descriere" }, date, { name: "status", label: "Stare", options: [["planned", "Planificată"], ["actual", "Efectuată"]] }];
   if (section === "recurring")
-    return [name, typeField, amountField, currencyField(), { name: "frequency", label: "Frecvență", options: Object.entries(FREQUENCY_LABELS) }, dateField("startDate", "Data de început"), dateField("endDate", "Data de sfârșit", true)];
+    return [name, typeField, amountField, currencyField(), { ...category, optional: true, options: [["", "Fără categorie"], ...category.options] }, { name: "frequency", label: "Frecvență", options: Object.entries(FREQUENCY_LABELS) }, dateField("startDate", "Data de început"), dateField("endDate", "Data de sfârșit", true)];
   if (section === "special-expenses")
     return [name, amountField, currencyField(), date, category, { name: "paid", label: "Stare", options: [["false", "De plătit"], ["true", "Plătită"]] }];
   return [name, { ...amountField, label: "Sumă protejată" }, currencyField(), ...(p.ongoing ? [] : [dateField("targetDate", "Data țintă")])];
@@ -884,6 +939,7 @@ function itemEditor(section, p, selected) {
     paid: "false",
     targetDate: p.targetDate,
   };
+  if (section === "recurring") initial.category = "";
   if (!selected) Object.assign(initial, ui.preset);
   if (selected) {
     for (const [key, value] of Object.entries(selected))
@@ -906,7 +962,7 @@ function itemEditor(section, p, selected) {
     }
     if (section === "recurring") {
       if (v.endDate && v.endDate < v.startDate) return "Data de sfârșit trebuie să fie după data de început.";
-      next.recurring = replace(p.recurring, { id, type: v.type, amount, currency: v.currency, name: v.name, frequency: v.frequency, startDate: v.startDate, endDate: v.endDate || undefined, skip: p.recurring.find((i) => i.id === id)?.skip });
+      next.recurring = replace(p.recurring, { id, type: v.type, amount, currency: v.currency, name: v.name, frequency: v.frequency, startDate: v.startDate, endDate: v.endDate || undefined, category: v.category || undefined, skip: p.recurring.find((i) => i.id === id)?.skip });
     }
     if (section === "special-expenses")
       next.specials = replace(p.specials, { id, name: v.name, amount, currency: v.currency, date: v.date, category: v.category, paid: v.paid === "true" });
@@ -1030,7 +1086,7 @@ function itemsPage(p, section) {
         : "paid" in item
           ? `${C.fullDate(item.date)} · ${item.paid ? "Plătită" : "De plătit"}`
           : "frequency" in item
-            ? `${FREQUENCY_LABELS[item.frequency]} · din ${C.fullDate(item.startDate)}`
+            ? `${item.category ? item.category + " · " : ""}${FREQUENCY_LABELS[item.frequency]} · din ${C.fullDate(item.startDate)}`
             : p.ongoing
               ? "Rezervă permanentă"
               : `${C.fullDate(item.targetDate)} · sold estimat ${money(C.project(p, item.targetDate).balance, p.account.currency)}`;
@@ -1163,6 +1219,7 @@ function planPage(real) {
   return [
     heading("Plan lunar", p.ongoing ? "Următoarele 12 luni." : `De la ${C.fullDate(real.startDate <= C.today() ? C.today() : p.startDate)} până la ${C.fullDate(p.targetDate)}.`),
     ui.month && monthPanel(real, ui.month),
+    ui.month && monthBalance(real, ui.month, true),
     h("div", { class: "quick-links" }, linkButton("outline", "#/settings", "Editează planul (sold, perioadă)", icon("chevron-right", 16)), [["recurring", "Recurente"], ["special-expenses", "Cheltuieli speciale"], ["goals", "Obiective"]].filter(([page]) => !(discreet && page === "goals")).map(([page, label]) => linkButton("outline", "#/" + page, label, icon("chevron-right", 16)))),
     h(
       "section",

@@ -1184,3 +1184,35 @@ button.hero-tag:hover { background: #f8f6ff35; }
 .metric .front strong { display: block; font-size: 26px; }
 .metric .told strong, .metric.tip strong { display: flex; align-items: center; gap: 6px; font-size: 15px; }
 .tell-hint { display: flex; align-items: center; gap: 5px; align-self: flex-end; font-size: 11px; color: var(--muted); }
+
+/* balanța lunii: mov ca cardul de sus */
+.month-balance { position: relative; margin: 14px 0; padding: 18px 20px; color: #fff; background: linear-gradient(115deg, #1d1750, #392889 62%, #5540bd); border-color: transparent; }
+.month-balance .section-head p { color: #cfc4ff; }
+.month-balance h2 { color: #fff; }
+.month-balance > ul { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 12px; }
+.month-balance > ul > li { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(80px, 2fr) auto; align-items: center; gap: 12px; font-size: 13px; }
+.month-balance li span { display: grid; }
+.month-balance small { color: #cfc4ff; }
+.month-balance progress { appearance: none; width: 100%; height: 8px; border: 0; border-radius: 6px; overflow: hidden; background: #ffffff26; }
+.month-balance progress::-webkit-progress-bar { background: #ffffff26; }
+.month-balance progress::-webkit-progress-value { background: #b9a9ff; }
+.month-balance li.saved progress::-webkit-progress-value { background: #8ff0cd; }
+.month-balance li.saved strong { color: #8ff0cd; }
+.month-balance li.over progress::-webkit-progress-value { background: #ff8da0; }
+.month-balance li.over strong { color: #ff8da0; }
+.month-balance ol { grid-column: 1 / -1; list-style: none; margin: 0; padding: 6px 0 0; display: grid; gap: 2px; border-top: 1px solid #efeaff24; }
+.month-balance ol li { display: grid; grid-template-columns: 48px minmax(0, 1fr) auto; gap: 8px; font-size: 12px; padding: 3px 0; }
+.month-balance ol li.plan { opacity: 0.75; }
+.month-balance-total { margin: 14px 0 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; font-size: 13px; }
+.card-link { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 10px; border: 1px solid #efeaff40; color: #fff; text-decoration: none; font-weight: 600; }
+.card-link::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.month-balance:hover .card-link { background: #f8f6ff24; }
+@media (max-width: 520px) { .month-balance > ul > li { grid-template-columns: 1fr auto; } .month-balance progress { grid-column: 1 / -1; grid-row: 2; } }
+
+.month-balance .verdict { display: grid; justify-items: end; gap: 5px; }
+.close-month { position: relative; z-index: 1; padding: 3px 9px; border: 1px solid #efeaff40; border-radius: 8px; background: transparent; color: #fff; font: inherit; font-size: 11px; cursor: pointer; }
+.close-month:hover { background: #f8f6ff24; }
+
+.over-alert { margin: 0 0 14px; padding: 10px 14px; border-radius: 10px; background: #d9485f; color: #fff; font-size: 13px; font-weight: 700; }
+.month-balance li.over > span b { color: #ff8da0; }
+

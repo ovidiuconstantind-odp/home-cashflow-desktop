@@ -8,6 +8,7 @@
   const FREQUENCIES = ["weekly", "monthly", "quarterly", "yearly"];
   const CATEGORIES = [
     "Locuință",
+    "Utilități",
     "Alimente",
     "Transport",
     "Personal",
@@ -53,6 +54,69 @@
       if (date >= from && !item.skip?.includes(date)) dates.push(date);
     }
     return dates;
+  }
+  // Aparițiile recurențelor, cu valoarea în moneda planului. O cheltuială din tranzacții cu aceeași
+  // categorie în aceeași lună scade din recurență (se plătește o dată, nu de două ori).
+  // shortcut: se scade în ordinea datelor, fără legătură între o tranzacție și o recurență anume; un singur ordin pentru toate.
+  // O categorie bifată ca încheiată în lună ("2027-01|Utilități") nu mai are nimic de plătit: restul e economisit.
+  function recurringValues(plan, from, through) {
+    const closed = new Set(plan.closed);
+    const base = plan.account.currency;
+    const first = from.slice(0, 7) + "-01";
+    const monthEnd = dayBefore(monthAt(through.slice(0, 7) + "-01", 1));
+    const rows = [];
+    for (const item of plan.recurring) {
+      const value = convert(plan, item.amount, item.currency, base);
+      for (const date of occurrences({ ...item, skip: undefined }, first, through))
+        rows.push({ item, date, value, skipped: !!item.skip?.includes(date) });
+    }
+    rows.sort((a, b) => a.date.localeCompare(b.date));
+    const spent = new Map();
+    for (const tx of plan.transactions) {
+      if (tx.type !== "expense" || tx.date < first || tx.date > monthEnd) continue;
+      const key = tx.date.slice(0, 7) + "|" + tx.category;
+      spent.set(key, add(spent.get(key) ?? 0, convert(plan, tx.baseAmount, tx.baseCurrency, base)));
+    }
+    for (const row of rows) {
+      if (row.item.type !== "expense" || !row.item.category) continue;
+      const key = row.date.slice(0, 7) + "|" + row.item.category;
+      const take = Math.min(spent.get(key) ?? 0, row.value);
+      row.value = closed.has(key) ? 0 : row.value - take;
+      spent.set(key, (spent.get(key) ?? 0) - take);
+    }
+    return rows.filter((row) => row.date >= from && !row.skipped);
+  }
+  // Plan față de realizat într-o lună ("2027-01"), pentru categoriile care au o recurență.
+  function categoryBalance(plan, month) {
+    const from = month + "-01";
+    const through = dayBefore(monthAt(from, 1));
+    const base = plan.account.currency;
+    const rows = new Map();
+    for (const item of plan.recurring) {
+      if (item.type !== "expense" || !item.category) continue;
+      const value = convert(plan, item.amount, item.currency, base);
+      const row = rows.get(item.category) ?? { category: item.category, planned: 0, spent: 0, items: [] };
+      for (const date of occurrences({ ...item, skip: undefined }, from, through)) {
+        row.planned = add(row.planned, value);
+        row.items.push({ date, name: item.name, amount: value, plan: true });
+      }
+      rows.set(item.category, row);
+    }
+    for (const tx of plan.transactions) {
+      const row = rows.get(tx.category);
+      if (!row || tx.type !== "expense" || tx.date < from || tx.date > through) continue;
+      const value = convert(plan, tx.baseAmount, tx.baseCurrency, base);
+      row.spent = add(row.spent, value);
+      row.items.push({ date: tx.date, name: tx.description, amount: value, plan: false });
+    }
+    return [...rows.values()]
+      .filter((row) => row.planned > 0)
+      .map((row) => ({
+        ...row,
+        left: row.planned - row.spent,
+        closed: !!plan.closed?.includes(month + "|" + row.category),
+        items: row.items.sort((a, b) => a.date.localeCompare(b.date)),
+      }));
   }
   const format = (date, options) =>
     new Intl.DateTimeFormat("ro-RO", { ...options, timeZone: "UTC" }).format(
@@ -158,12 +222,9 @@
         push(tx.date, value, "income", tx.description);
       else push(tx.date, -value, "expense", tx.description);
     }
-    for (const item of plan.recurring) {
-      const value = convert(plan, item.amount, item.currency, currency);
-      for (const date of occurrences(item, plan.startDate, through)) {
-        if (item.type === "income") push(date, value, "income", item.name);
-        else push(date, -value, "recurring", item.name);
-      }
+    for (const { item, date, value } of recurringValues(plan, plan.startDate, through)) {
+      if (item.type === "income") push(date, value, "income", item.name);
+      else if (value > 0) push(date, -value, "recurring", item.name);
     }
     for (const item of plan.specials) {
       if (item.paid || item.date < plan.startDate || item.date > through)
@@ -258,9 +319,8 @@
     for (const tx of plan.transactions)
       if (tx.type === "expense" && inMonth(tx.date))
         push(tx.date, tx.description, tx.baseAmount, tx.baseCurrency, tx.status === "actual");
-    for (const item of plan.recurring)
-      if (item.type === "expense")
-        for (const date of occurrences(item, from, through)) push(date, item.name, item.amount, item.currency, false);
+    for (const { item, date, value } of recurringValues(plan, from, through))
+      if (item.type === "expense") list.push({ date, name: item.name, amount: value, done: false });
     for (const item of plan.specials)
       if (inMonth(item.date)) push(item.date, item.name, item.amount, item.currency, item.paid);
     let income = 0;
@@ -302,8 +362,8 @@
       rows.push({ section, id: item.id, date, name, type, done: item.status === "actual" || item.paid === true, amount: convert(plan, amount, currency, plan.account.currency) });
     for (const tx of plan.transactions)
       if (tx.date >= from && tx.date <= through) push("transactions", tx, tx.date, tx.description, tx.type, tx.baseAmount, tx.baseCurrency);
-    for (const item of plan.recurring)
-      for (const date of occurrences(item, from, through)) push("recurring", item, date, item.name, item.type, item.amount, item.currency);
+    for (const { item, date, value } of recurringValues(plan, from, through))
+      rows.push({ section: "recurring", id: item.id, date, name: item.name, type: item.type, done: false, amount: value });
     for (const item of plan.specials)
       if (item.date >= from && item.date <= through) push("special-expenses", item, item.date, item.name, "expense", item.amount, item.currency);
     return rows.sort((a, b) => a.date.localeCompare(b.date));
@@ -311,7 +371,7 @@
   // O singură apariție a unei recurențe devine tranzacție proprie, editabilă separat.
   function detach(plan, id, date, newId) {
     const item = plan.recurring.find((r) => r.id === id);
-    const entry = snapshot(plan, { id: newId, accountId: plan.account.id, type: item.type, amount: item.amount, currency: item.currency, date, category: "Altele", description: item.name, status: "planned" });
+    const entry = snapshot(plan, { id: newId, accountId: plan.account.id, type: item.type, amount: item.amount, currency: item.currency, date, category: item.category ?? "Altele", description: item.name, status: "planned" });
     return {
       ...plan,
       recurring: plan.recurring.map((r) => (r.id === id ? { ...r, skip: [...(r.skip ?? []), date] } : r)),
@@ -540,6 +600,7 @@
           frequency: oneOf(r.frequency, FREQUENCIES),
           startDate: date(r.startDate),
           endDate: r.endDate === undefined ? undefined : date(r.endDate),
+          category: r.category === undefined ? undefined : name(r.category),
           skip: r.skip === undefined ? undefined : Array.isArray(r.skip) ? r.skip.map(date) : invalid(),
         };
         check(!item.endDate || item.endDate >= item.startDate);
@@ -562,8 +623,9 @@
       rates,
       fx: p.fx === undefined ? undefined : check(validBook(p.fx), p.fx),
       categories: Array.isArray(p.categories)
-        ? p.categories.map(name)
+        ? [...new Set([...p.categories.map(name), ...CATEGORIES.filter((c) => c === "Utilități")])]
         : invalid(),
+      closed: p.closed === undefined ? undefined : Array.isArray(p.closed) ? p.closed.map(name) : invalid(),
       demo: check(typeof p.demo === "boolean", p.demo),
       theme: oneOf(p.theme, ["light", "dark"]),
     };
@@ -634,7 +696,7 @@
     snapshot,
     project,
     assess,
-    between, withoutProtected, monthEntries, detach, asOf, monthExpenses,
+    between, withoutProtected, categoryBalance, monthEntries, detach, asOf, monthExpenses,
     withScenario,
     validBook,
     normalizeBnr,
