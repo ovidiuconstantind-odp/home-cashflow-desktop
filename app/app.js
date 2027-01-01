@@ -623,6 +623,46 @@ function monthBalance(p, month = C.today().slice(0, 7), detailed = false, real =
   );
   return card("month-balance flip", front, back);
 }
+// Cât s-a cheltuit pe fiecare categorie, pentru luna aceasta, luna trecută sau tot istoricul.
+function categoryStats(real, p) {
+  const current = C.today().slice(0, 7);
+  const periods = {
+    now: ["Luna aceasta", [current]],
+    last: ["Luna trecută", [C.monthAt(current + "-01", -1).slice(0, 7)]],
+    all: ["Tot istoricul", [...C.pastMonths(real).reverse(), current]],
+  };
+  const key = periods[ui.catPeriod] ? ui.catPeriod : "now";
+  const rows = C.spendingByCategory(real, periods[key][1]);
+  const total = rows.reduce((sum, r) => sum + r.amount, 0);
+  const cash = (v) => money(v, p.account.currency, 0);
+  return card(
+    "category-stats",
+    h("div", { class: "section-head" }, h("div", null, h("h2", null, "Cheltuieli pe categorii"), h("p", null, "Cât s-a cheltuit în fiecare categorie. Luna aceasta numără doar ce s-a întâmplat până azi."))),
+    h(
+      "div",
+      { class: "chips", role: "group", "aria-label": "Perioada" },
+      Object.entries(periods).map(([id, [label]]) =>
+        button(id === key ? "primary" : "outline", { "aria-pressed": String(id === key), "data-key": "cat-" + id, onclick: () => { ui.catPeriod = id; render({ keep: true }); } }, label),
+      ),
+    ),
+    rows.length
+      ? h(
+          "ul",
+          null,
+          rows.map((r) =>
+            h(
+              "li",
+              null,
+              h("span", null, h("b", null, r.category), h("small", null, Math.round((r.amount * 100) / total) + "% din cheltuieli")),
+              h("progress", { max: String(total), value: String(r.amount), "aria-label": r.category }),
+              h("b", null, cash(r.amount)),
+            ),
+          ),
+        )
+      : h("p", { class: "muted" }, "Nu ai cheltuieli în această perioadă."),
+    rows.length > 0 && h("p", { class: "muted" }, "Total cheltuit: " + cash(total)),
+  );
+}
 // Fața cardului: luna în care suntem, cu fiecare venit și cheltuială.
 function thisMonth(p) {
   const today = C.today();
@@ -874,6 +914,7 @@ function dashboardPage(real) {
           (projection.liquidityShortfall > 0 ? ` Cel mai mare deficit de lichiditate este de ${cash(projection.liquidityShortfall)}.` : ""),
       ),
     !empty && monthBalance(p, undefined, false, real),
+    !empty && categoryStats(real, p),
     h(
       "section",
       { class: "details-grid" },
@@ -1413,7 +1454,41 @@ function planPage(real) {
         ),
       ),
     ),
+    pastMonthsSection(real, p),
   ];
+}
+// Luni care au trecut: ce ai încasat și ce ai cheltuit, cu legătură spre detaliu.
+function pastMonthsSection(real, p) {
+  const months = C.pastMonths(real).filter((m) => C.monthEntries(real, m).length);
+  if (!months.length) return null;
+  const cash = (v) => money(Math.abs(v), p.account.currency, 0);
+  return h(
+    "section",
+    { class: "past-months" },
+    h("h2", null, "Luni trecute"),
+    h(
+      "div",
+      { class: "month-grid" },
+      months.map((month) => {
+        const rows = C.monthEntries(real, month);
+        const sum = (type) => rows.filter((r) => r.type === type).reduce((total, r) => total + r.amount, 0);
+        const earned = sum("income");
+        const spent = sum("expense");
+        const balance = C.categoryBalance(real, month);
+        const saved = balance.filter((r) => r.left > 0 && r.closed).reduce((total, r) => total + r.left, 0);
+        const over = balance.filter((r) => r.left < 0).reduce((total, r) => total - r.left, 0);
+        const line = (label, value, extra) => h("div", { class: extra }, h("dt", null, label), h("dd", null, money(value, p.account.currency, 0)));
+        return card(
+          "month-card",
+          h("div", { class: "month-heading" }, metricIcon("purple", "calendar-days", 19), h("h2", null, monthName(month))),
+          h("dl", null, line("Venituri", earned), line("Cheltuieli", spent), line(earned >= spent ? "Rămas" : "Peste venituri", Math.abs(earned - spent), "month-total")),
+          saved > 0 && h("div", { class: "highlight" }, "Ai economisit " + cash(saved) + " față de plan"),
+          over > 0 && h("div", { class: "highlight" }, "Ai depășit planul cu " + cash(over)),
+          linkButton("outline", "#/plan?" + month, "Vezi și editează"),
+        );
+      }),
+    ),
+  );
 }
 
 // ---------- Simulator ----------

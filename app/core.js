@@ -352,21 +352,40 @@
         balance = add(balance, (tx.type === "income" ? 1 : -1) * convert(plan, tx.baseAmount, tx.baseCurrency, plan.account.currency));
     return { ...plan, startDate, account: { ...plan.account, currentBalance: balance } };
   }
+  // Lunile dinaintea celei de azi, de la începutul planului sau de la cea mai veche tranzacție; cele mai noi primele.
+  // shortcut: cel mult 36 de luni în listă; o filtrare pe an dacă istoricul crește.
+  function pastMonths(plan, day = today()) {
+    const current = day.slice(0, 7);
+    const first = [plan.startDate, ...plan.transactions.map((t) => t.date)].reduce((a, b) => (b < a ? b : a)).slice(0, 7);
+    const months = [];
+    for (let m = first; m < current; m = monthAt(m + "-01", 1).slice(0, 7)) months.push(m);
+    return months.reverse().slice(0, 36);
+  }
   const addDays = (date, days) => iso(new Date(Date.parse(date) + days * 86400000));
   // Tot ce intră într-o lună ("2027-01"), cu rândul din care vine.
   function monthEntries(plan, month) {
     const from = month + "-01";
     const through = dayBefore(monthAt(from, 1));
     const rows = [];
-    const push = (section, item, date, name, type, amount, currency) =>
-      rows.push({ section, id: item.id, date, name, type, done: item.status === "actual" || item.paid === true, amount: convert(plan, amount, currency, plan.account.currency) });
+    const push = (section, item, date, name, type, amount, currency, category) =>
+      rows.push({ section, id: item.id, date, name, type, category, done: item.status === "actual" || item.paid === true, amount: convert(plan, amount, currency, plan.account.currency) });
     for (const tx of plan.transactions)
-      if (tx.date >= from && tx.date <= through) push("transactions", tx, tx.date, tx.description, tx.type, tx.baseAmount, tx.baseCurrency);
+      if (tx.date >= from && tx.date <= through) push("transactions", tx, tx.date, tx.description, tx.type, tx.baseAmount, tx.baseCurrency, tx.category);
     for (const { item, date, value } of recurringValues(plan, from, through))
-      rows.push({ section: "recurring", id: item.id, date, name: item.name, type: item.type, done: false, amount: value });
+      rows.push({ section: "recurring", id: item.id, date, name: item.name, type: item.type, category: item.category ?? "Fără categorie", done: false, amount: value });
     for (const item of plan.specials)
-      if (item.date >= from && item.date <= through) push("special-expenses", item, item.date, item.name, "expense", item.amount, item.currency);
+      if (item.date >= from && item.date <= through) push("special-expenses", item, item.date, item.name, "expense", item.amount, item.currency, "Cheltuieli speciale");
     return rows.sort((a, b) => a.date.localeCompare(b.date));
+  }
+  // Cât s-a cheltuit pe fiecare categorie în lunile date, cele mai mari primele.
+  // Luna de azi numără doar ce s-a întâmplat până azi; restul e în plan, nu cheltuit.
+  function spendingByCategory(plan, months, day = today()) {
+    const current = day.slice(0, 7);
+    const totals = new Map();
+    for (const month of months)
+      for (const r of monthEntries(plan, month))
+        if (r.type === "expense" && (month !== current || r.done || r.date <= day)) totals.set(r.category, (totals.get(r.category) ?? 0) + r.amount);
+    return [...totals].map(([category, amount]) => ({ category, amount })).sort((a, b) => b.amount - a.amount);
   }
   // O singură apariție a unei recurențe devine tranzacție proprie, editabilă separat.
   function detach(plan, id, date, newId) {
@@ -696,7 +715,7 @@
     snapshot,
     project,
     assess,
-    between, withoutProtected, categoryBalance, monthEntries, detach, asOf, monthExpenses,
+    between, withoutProtected, categoryBalance, monthEntries, pastMonths, spendingByCategory, detach, asOf, monthExpenses,
     withScenario,
     validBook,
     normalizeBnr,
